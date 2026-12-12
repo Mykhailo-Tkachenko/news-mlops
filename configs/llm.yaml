@@ -27,7 +27,7 @@ judge:
 
 prompts:
   classify: prompts/classify_v1.txt
-  answer: prompts/rag_answer_v1.txt
+  answer: prompts/rag_answer_v2.txt   # v1 made the model copy its example "[2]" as the whole answer
   judge: prompts/judge_v1.txt
 
 corpus:

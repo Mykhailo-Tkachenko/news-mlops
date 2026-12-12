@@ -1,0 +1,12 @@
+Read the news articles below and answer the question.
+
+Articles:
+{context}
+
+Question: {question}
+
+Write the answer in one or two sentences, in your own words, using only facts from the articles.
+After the answer, put the number of the article you used in square brackets.
+If none of the articles answers the question, write only: I don't know.
+
+Answer:
