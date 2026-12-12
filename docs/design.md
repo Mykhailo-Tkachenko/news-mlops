@@ -1,6 +1,6 @@
 # Design document: dynamic news classification
 
-Status: Lab 1 draft. Follows the ml-design-docs template. Items marked **Assumption** are numbers or decisions I proceed with until a later lab replaces them with evidence.
+Status: revised in Lab 2 (sections 5.2 to 5.4, 6.1, 6.2, 6.4, 6.5, 6.8 and 7.2 changed). Follows the ml-design-docs template. Items marked **Assumption** are numbers or decisions I proceed with until a later lab replaces them with evidence.
 
 ## 1 Overview
 
@@ -17,7 +17,7 @@ News articles must be routed into editorial categories (politics, wellness, trav
 | Layer | Metric | Target | Role |
 |---|---|---|---|
 | Business / decision | Editor override rate (share of automatic labels changed by an editor) | at most 25% (Assumption, calibrated after the Lab 2 baseline) | outcome being monitored, lagging |
-| Model | Macro-F1 on the 2017 hold-out, 33 classes | at least 0.45 (Assumption, replaced by the measured baseline in Lab 2) | **optimizing** metric |
+| Model | Macro-F1 on the 2017 hold-out, 33 classes | at least 0.375, the baseline measured in Lab 2 (TF-IDF + logistic regression); a candidate must also pass the promotion rule in 5.4 | **optimizing** metric |
 | System | p95 latency of the prediction endpoint, and batch freshness | p95 at most 200 ms; predictions for a new batch available within 1 hour of arrival (Assumption) | **satisficing** metric |
 
 Accuracy is reported but not optimized, because the classes are imbalanced (POLITICS has about 35,600 rows, EDUCATION about 1,000 across the whole dataset).
@@ -61,17 +61,27 @@ Single-label, multi-class text classification: given a headline and short descri
 
 ### 5.2 Data
 
-**Source:** HuffPost News Category Dataset (about 209,500 articles, 2012-01-28 to 2022-09-23, 42 raw categories). Fields: `headline`, `short_description`, `category`, `authors`, `date`, `link`. License to be confirmed on the Kaggle dataset page before submission (Assumption: usable for coursework).
+**Source and data version.** One source: the HuffPost News Category Dataset v3 (Kaggle file `News_Category_Dataset_v3.json`, JSON lines, 209,527 articles from 2012-01-28 to 2022-09-23, 42 raw categories). Fields: `headline`, `short_description`, `category`, `authors`, `date`, `link`. The file is stored unchanged in DVC, with a MinIO bucket (`s3://dvc`) as the remote. **Data version id: md5 `bcd4791916daeac3fa5dc76786dd8bd5`**, recorded in the committed pointer `data/raw/News_Category_Dataset_v3.json.dvc`. The file is 87,295,572 bytes (83 MB), so it is used whole, without sampling. Every MLflow run and registered model version carries this hash as the tag `data_hash`. License to be confirmed on the Kaggle dataset page before submission (Assumption: usable for coursework).
 
-**Arrival pattern:** the file is one static snapshot; I replay it as monthly batches by `date`.
+**Batch grain and arrival pattern.** The file is one static snapshot, replayed as monthly batches by `date`. One Airflow run processes one calendar month, chosen from `data_interval_start` and never from the wall clock (DAG `news_etl`, `CronDataIntervalTimetable("@monthly", timezone="UTC")`).
 
-**Used period:** 2012-02 to 2017-12 (about 192,000 rows minus 331 rows of the incomplete January 2012). The archive was collected through a changing website: about 30,000 to 35,000 articles per year in 2012 to 2017, then 9,734 in 2018 and about 2,000 per year after, so later years are too sparse for monthly batches.
+**Used period:** 2012-02 to 2017-12, 191,939 raw rows (the incomplete January 2012 is excluded). The archive was collected through a changing website: about 30,000 to 35,000 articles per year in 2012 to 2017, then 9,734 in 2018 and about 2,000 per year after, so later years are too sparse for monthly batches. Monthly batches in the used period hold 2,029 to 2,953 raw rows.
 
 **Labels and their delay:** the label is the HuffPost section recorded with each article. Assumption: it is available together with the article (delay of zero); in a real newsroom the corrective label would be an editor override, assumed to arrive within 1 day. The label is an editorial section, not human-verified ground truth, which is a known limit.
 
 **Available at serving time:** `headline`, `short_description`. **Training time only:** `category`, `date` (used for splitting and batching), `authors` and `link`. `authors` is dropped at ingestion (see 6.5).
 
-**Category scheme changes:** from 2014-04-18 the source started using extra categories that overlap older ones and later stopped (for example PARENTS next to PARENTING, HEALTHY LIVING next to WELLNESS, WORLDPOST and THE WORLDPOST before WORLD NEWS appears in 2017-04). Preprocessing maps the 42 raw names to 33 canonical classes with a versioned mapping table:
+**Cleaning rules** (one function, `dags/news_cleaning.py`, used by the Airflow `transform` task and by training):
+
+1. Drop rows with an empty headline (6 rows in the used period): nothing to classify.
+2. Drop repeated links, keeping the first (41 rows): the same link is the same article scraped twice.
+3. Drop rows whose headline **and** description are both identical to an earlier row (466 further rows). The same headline with a different description is a different article and stays: 1,465 rows repeat a headline, but only part of them are true duplicates.
+4. Map the raw category to the canonical one (table below).
+5. Set `article_id` to the md5 of the link.
+
+After cleaning, 191,426 rows remain. 19,712 raw rows (10.3%) have an empty description; they stay, with `has_description` false. The Airflow task removes duplicates inside its month; training applies the same function to the whole period, which also removes the few repeats across months (5 links), so a repeated article cannot sit on both sides of the time split.
+
+**Category scheme changes:** from 2014-04-18 the source started using extra categories that overlap older ones and later stopped (for example PARENTS next to PARENTING, HEALTHY LIVING next to WELLNESS, WORLDPOST and THE WORLDPOST before WORLD NEWS appears in 2017-04). Preprocessing maps the 42 raw names to 33 canonical classes with a versioned mapping table (`CATEGORY_MAP` in `dags/news_cleaning.py`):
 
 | Raw category | Canonical category |
 |---|---|
@@ -85,35 +95,42 @@ Single-label, multi-class text classification: given a headline and short descri
 
 **Checklist justification (step 1):**
 
-1. **Time axis.** Every article has a publication date, so batches are real months, and Lab 2 can ingest "the next month" from 2017 onward. No manufactured batches are needed.
-2. **Enough history to hold out a period.** Almost 5 years of dense data for training (2012-02 to 2016-09), 3 months for validation (2016-10 to 2016-12) and the whole of 2017 (29,889 rows) as the hold-out.
+1. **Time axis.** Every article has a publication date, so batches are real months, and Lab 2 ingests one month per run. No manufactured batches are needed.
+2. **Enough history to hold out a period.** Almost 5 years of dense data for training (2012-02 to 2016-09, 153,535 rows after cleaning), 3 months for validation (2016-10 to 2016-12, 8,046 rows) and the whole of 2017 (29,845 rows) as the hold-out.
 3. **Labels with a known arrival delay.** Delay is zero in this dataset (Assumption: up to 1 day in a real newsroom). Lab 4 monitors drift of the prediction distribution first, and uses labels for accuracy only when they arrive; the row for this is in section 4.
-4. **A text surface or documented corpus.** The task is text itself. The corpus for the Lab 3 retrieval component is the headlines and descriptions of the same dataset (about 192,000 documents); full article bodies are not scraped (Assumption: avoids terms-of-service issues).
-
-**Known data issues:** 9.4% of rows have an empty `short_description`; 1,531 duplicate headlines. Both are handled in preprocessing (empty text becomes an empty string plus a `has_description` flag; duplicates are removed).
+4. **A text surface or documented corpus.** The task is text itself. The corpus for the Lab 3 retrieval component is the headlines and descriptions of the same dataset (about 191,000 documents after cleaning); full article bodies are not scraped (Assumption: avoids terms-of-service issues).
 
 ### 5.3 Techniques
 
-**Baseline:** TF-IDF (word 1-2 grams) on headline plus description with logistic regression, class-weighted. Chosen because it is trivial to rebuild and gives the first honest number.
+**Rule baseline:** always predict the most frequent class of the training period (POLITICS). It is the bar any trained model must clear.
+
+**Trained baseline:** TF-IDF (word 1-2 grams, `min_df` 3, 100,000 features, sublinear term frequency) on headline plus description, then class-weighted logistic regression (C = 5). Chosen because it is trivial to rebuild and gives the first honest number. Measured results are in 7.2.
 
 **Candidate:** a frozen sentence-embedding model followed by a linear classification head (Assumption; chosen only if it beats the baseline on validation macro-F1 by a meaningful margin, otherwise the baseline stays in production).
+
+**Feature table.** `features.article_features` in PostgreSQL, one row per article and `feature_version` (currently `v1`), filled by the Airflow task `build_features`; `event_timestamp` is the article's publication date. The Lab 2 model uses the text only; the three derived features are stored for input monitoring in Lab 4 (empty-description rate, mean headline length) and possible later use.
 
 **Features and where each value comes from at serving time:**
 
 | Feature | Serving-time source | Training-time source |
 |---|---|---|
-| `headline` text | request payload | Feast offline store (Parquet on MinIO) |
-| `short_description` text (empty allowed) | request payload | Feast offline store |
-| `has_description` flag | computed from the request payload | Feast offline store |
-| `headline_len_tokens` | computed from the request payload | Feast offline store |
+| `headline` text | request payload | `dwh.articles`; the training script gets the same value by running `clean_frame` on the DVC-pinned file |
+| `short_description` text (empty allowed) | request payload | same as above |
+| `has_description` flag | computed from the request payload: `token_count(short_description) > 0` | `features.article_features`, computed by the same `token_count` |
+| `headline_len_tokens` | computed from the request payload with `token_count` | `features.article_features` |
+| `desc_len_tokens` | computed from the request payload with `token_count` | `features.article_features` |
+
+`token_count` (whitespace split) is defined once, in `dags/news_cleaning.py`, and imported by both paths, so the value cannot differ between training and serving. Feast with a point-in-time join is **not** used in Lab 2: with four text-derived features computed from the request itself there is no value that needs a lookup of past state, so the extra service would not remove any skew. Revisit if a feature that depends on history is added.
 
 Excluded on purpose: `authors` (personal data, and a leak-like proxy for category), `date` (used only for splitting, not as a feature), `link` (an identifier, not article content).
 
 ### 5.4 Experimentation and validation
 
 - **Split strategy:** by time, never random. Train 2012-02 to 2016-09, validation 2016-10 to 2016-12, test (hold-out) 2017-01 to 2017-12. A random split would let articles about the same event appear on both sides, which leaks the future into training.
-- **Offline metric:** macro-F1 (optimizing), with per-class F1 and accuracy reported alongside.
+- **Leakage controls:** duplicates are removed over the whole period before splitting (5.2); TF-IDF is fitted on the training period only; the hold-out is scored once per run and not used to choose hyperparameters. In Lab 2 the hyperparameters are fixed in advance and not tuned.
+- **Offline metric:** macro-F1 (optimizing), with accuracy reported alongside; per-class F1 comes with the candidate comparison in a later lab.
 - **Comparing a new model with the current one:** both are evaluated on the same most recent hold-out window; the new model is promoted only if macro-F1 is higher by at least 0.01 and no class with more than 1,000 test rows loses more than 0.05 F1 (Assumption).
+- **Lineage:** each run is tagged with the DVC hash of the data and the git commit of the code; a registered version repeats both, and `make reproduce` rebuilds it (tolerance 0.005 macro-F1).
 
 ### 5.5 Human in the loop
 
@@ -138,52 +155,50 @@ flowchart LR
 
 #### Data flow on the seven layers
 
+Solid boxes exist after Lab 2 under the names shown; dashed boxes are planned for Lab 4.
+
 ```mermaid
 flowchart LR
   subgraph L1["1 Data ingestion"]
-    I["Airflow DAG<br/>monthly batch to MinIO raw"]
+    RAW[("raw JSON versioned by DVC<br/>remote: MinIO bucket dvc<br/>md5 bcd4791916da...")]
+    EX["Airflow DAG news_etl<br/>extract + validate<br/>month from data_interval_start"]
   end
-  V(("version point<br/>DVC snapshot"))
   subgraph L2["2 Preprocessing and transformation"]
-    P["pandas job: validate, dedupe,<br/>map to 33 classes, drop authors"]
+    TR["task transform<br/>news_cleaning.clean_frame"]
+    LD["task load<br/>PostgreSQL raw.articles, dwh.articles<br/>delete + insert in one transaction"]
   end
-  Q{{"quality gate<br/>schema, category set,<br/>row count, date range"}}
-  subgraph L3["3 Feature store: Feast"]
-    OFF["offline store<br/>Parquet on MinIO"]
-    ON["online store<br/>PostgreSQL"]
+  subgraph L3["3 Feature table (no Feast in Lab 2)"]
+    FE["task build_features<br/>PostgreSQL features.article_features<br/>feature_version v1"]
   end
-  D["training path and serving path<br/>diverge here"]
+  Q{{"task quality_check<br/>unknown category, row floor 1500,<br/>count consistency, duplicate ids<br/>writes dwh.batch_status"}}
   subgraph L4["4 Training pipeline"]
-    T["Airflow DAG: scikit-learn,<br/>evaluation on time split"]
+    T["src/train.py<br/>rule + TF-IDF logistic regression<br/>time split, make train / register"]
   end
-  subgraph L5["5 Registry and deploy"]
-    R["MLflow registry<br/>alias: champion, previous"]
+  subgraph L5["5 Registry"]
+    R["MLflow server 3.16.1<br/>PostgreSQL backend, MinIO bucket mlflow<br/>news-category-classifier, alias champion<br/>tags data_hash, git_commit"]
   end
-  subgraph L6["6 Inference"]
-    RT["Model service FastAPI<br/>real-time"]
-    BT["Airflow batch scoring"]
+  subgraph L6["6 Inference, Lab 4"]
+    RT["FastAPI model service"]:::planned
+    BT["Airflow batch scoring"]:::planned
   end
-  C["Feed routing service"]
-  subgraph L7["7 Monitoring and retraining loop"]
-    M["Evidently reports, Prometheus, Grafana<br/>retrain when JS divergence above 0.1"]
+  C["Feed routing service"]:::planned
+  subgraph L7["7 Monitoring and retraining loop, Lab 4"]
+    M["Evidently, Prometheus, Grafana<br/>retrain when JS divergence above 0.1"]:::planned
   end
-  I --> V --> P --> Q --> OFF
-  Q --> ON
-  OFF -->|"training path (offline store)"| T
-  ON -->|"serving path (online store)"| RT
-  OFF -.-> D
-  ON -.-> D
-  T -->|"evaluate"| R
+  RAW --> EX --> TR --> LD --> FE --> Q
+  RAW -->|"dvc pull, md5 checked"| T
+  Q -->|"status passed"| T
+  T -->|"log run, register version"| R
   R -->|"by alias"| RT
   R -->|"by alias"| BT
   RT --> C
   BT --> C
   RT -->|"inputs, predictions, labels"| M
-  BT -->|"inputs, predictions, labels"| M
   M -->|"trigger retraining"| T
+  classDef planned stroke-dasharray: 5 5
 ```
 
-All seven layers are used. The feature store layer is thin (cleaned text and a few derived fields) and is kept because it gives one place where training and serving values are defined; it is the point where training-serving skew could enter.
+The seven layers are all used in the design. The feature layer is thin (token counts and a flag next to the cleaned text); in Lab 2 it is a PostgreSQL table with a `feature_version` column, and the one definition of `token_count` shared by training and serving takes the place of a feature store (5.3). The training script reads the DVC-pinned file through the same cleaning function, so a model can be rebuilt from a git commit and a data hash without a running warehouse; the `quality_check` status gates the warehouse tables that downstream consumers read.
 
 #### Deployment, first draft
 
@@ -196,7 +211,7 @@ flowchart TB
     M3["PostgreSQL<br/>RDS / Cloud SQL / Azure Database for PostgreSQL"]
     M4["Airflow<br/>MWAA / Cloud Composer / Azure Data Factory"]
     M5["MLflow<br/>SageMaker with MLflow / Vertex AI Experiments and Model Registry / Azure ML with MLflow"]
-    M6["Feast<br/>SageMaker Feature Store / Vertex AI Feature Store / Azure ML managed feature store"]
+    M6["Feast (optional, not built in Lab 2)<br/>SageMaker Feature Store / Vertex AI Feature Store / Azure ML managed feature store"]
     M7["Evidently<br/>SageMaker Model Monitor / Vertex AI Model Monitoring / Azure ML model monitoring"]
     M8["Prometheus, Grafana<br/>CloudWatch / Cloud Monitoring / Azure Monitor"]
     M9["Container registry<br/>ECR / Artifact Registry / Azure Container Registry"]
@@ -206,22 +221,22 @@ flowchart TB
 
 ### 6.2 Infra
 
-The local stack runs on one laptop (Minikube with the docker driver, 4 GB). Every component below appears in the diagrams under the same name.
+Lab 2 runs the stack with Docker Compose on one laptop (MinIO, PostgreSQL, MLflow and the Airflow services); Lab 4 moves it to Minikube (docker driver, 4 GB). Every component below appears in the diagrams under the same name.
 
-| Component | Local | AWS | GCP | Azure |
+| Component | Local (pinned version) | AWS | GCP | Azure |
 |---|---|---|---|---|
-| MinIO (object storage, data lake) | MinIO-compatible `pgsty/silo` image | Amazon S3 | Cloud Storage | Blob Storage |
-| DVC (data versioning, remote on MinIO) | DVC with dvc-s3 | S3 remote | GCS remote | Azure Blob remote |
-| PostgreSQL (warehouse, Feast online store) | PostgreSQL 16 | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL |
-| Airflow (orchestrator) | Apache Airflow, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory |
-| MLflow (tracking and registry) | MLflow, PostgreSQL backend, MinIO artifacts | SageMaker with MLflow | Vertex AI Experiments and Model Registry | Azure ML with MLflow |
-| Feast (feature store) | Feast | SageMaker Feature Store | Vertex AI Feature Store | Azure ML managed feature store |
-| Evidently (model and data monitoring) | Evidently | SageMaker Model Monitor | Vertex AI Model Monitoring | Azure ML model monitoring |
-| Prometheus, Grafana (metrics, dashboards) | Prometheus, Grafana | Amazon CloudWatch | Cloud Monitoring | Azure Monitor |
-| Container registry | Minikube built-in registry | Amazon ECR | Artifact Registry | Azure Container Registry |
-| Model service (FastAPI API plus model) | Minikube | Amazon EKS | GKE | AKS |
+| MinIO (object storage, data lake) | MinIO-compatible `pgsty/silo:RELEASE.2026-09-16T00-00-00Z`; buckets `dvc` and `mlflow` | Amazon S3 | Cloud Storage | Blob Storage |
+| DVC (data versioning, remote on MinIO) | DVC 3.67.1 with dvc-s3 3.3.0 | S3 remote | GCS remote | Azure Blob remote |
+| PostgreSQL (warehouse, MLflow and Airflow metadata) | PostgreSQL 16; databases `warehouse`, `mlflow`, `airflow` | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL |
+| Airflow (orchestrator) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory |
+| MLflow (tracking and registry) | MLflow 3.16.1, PostgreSQL backend, MinIO artifacts through the artifact proxy | SageMaker with MLflow | Vertex AI Experiments and Model Registry | Azure ML with MLflow |
+| Feast (feature store, optional) | not used in Lab 2 (see 5.3) | SageMaker Feature Store | Vertex AI Feature Store | Azure ML managed feature store |
+| Evidently (model and data monitoring), Lab 4 | Evidently | SageMaker Model Monitor | Vertex AI Model Monitoring | Azure ML model monitoring |
+| Prometheus, Grafana (metrics, dashboards), Lab 4 | Prometheus, Grafana | Amazon CloudWatch | Cloud Monitoring | Azure Monitor |
+| Container registry, Lab 4 | Minikube built-in registry | Amazon ECR | Artifact Registry | Azure Container Registry |
+| Model service (FastAPI API plus model), Lab 4 | Minikube | Amazon EKS | GKE | AKS |
 
-Versions are pinned later in `pyproject.toml` and the Lab 2 and Lab 4 manifests.
+Python 3.12 or newer; library versions (scikit-learn, pandas, and the rest) are pinned in `uv.lock`. MLflow listens on host port 5001 because macOS uses port 5000.
 
 ### 6.3 Performance
 
@@ -231,13 +246,14 @@ Versions are pinned later in `pyproject.toml` and the Lab 2 and Lab 4 manifests.
 
 ### 6.4 Security
 
-- **Secrets:** local credentials live in an untracked `.env` file (in `.gitignore`); in Lab 4 they move to Kubernetes Secrets; in the cloud they would be in a managed secrets service.
+- **Secrets:** local credentials live in an untracked `.env` file (in `.gitignore`); only `.env.example` with placeholder values is committed. DVC credentials are kept in `.dvc/config.local` or in the environment, never in `.dvc/config`. In Lab 4 they move to Kubernetes Secrets; in the cloud they would be in a managed secrets service.
+- **Local-only shortcuts in Lab 2:** Airflow runs with `SIMPLE_AUTH_MANAGER_ALL_ADMINS` (no login) and the service ports (MinIO 9000/9001, PostgreSQL 5432, MLflow 5001, Airflow 8080) are published on the laptop. This is acceptable for a single-user local stack and would be replaced by real authentication and private networking before any shared deployment.
 - **Who may call the service:** only the feed routing service, using an API key sent in a header (Assumption); the service is not exposed outside the cluster.
-- **Images and dependencies:** pinned in `uv.lock` and image tags.
+- **Images and dependencies:** image tags and library versions are pinned (6.2, `uv.lock`).
 
 ### 6.5 Data privacy
 
-The dataset contains the `authors` field (names of journalists, published bylines). It is dropped at ingestion and never stored in features or logs. Raw files are kept only for the duration of the course (Assumption: deleted after final grading). Request payloads are not persisted beyond monitoring aggregates; the retention of raw prediction logs is 30 days (Assumption).
+The dataset contains the `authors` field (names of journalists, published bylines). The raw file is kept unchanged in DVC so the data version stays verifiable, but `authors` is dropped in the first Airflow task (`extract`), before anything is written to interim files, the warehouse or the feature table, and the training script drops it on load, so it never appears in features, MLflow runs or logs. Raw files are kept only for the duration of the course (Assumption: deleted after final grading). Request payloads are not persisted beyond monitoring aggregates; the retention of raw prediction logs is 30 days (Assumption).
 
 ### 6.6 Monitoring and alarms
 
@@ -245,7 +261,7 @@ First draft; Lab 4 makes it real.
 
 | What | Metric | Threshold | Recipient |
 |---|---|---|---|
-| Data quality at ingestion | unknown category string, row count below 50% of the trailing 3-month median, date outside the expected month | gate fails the run | ML engineer |
+| Data quality at ingestion (implemented in Lab 2 as `quality_check`) | unknown category string, row count below a fixed floor of 1,500 (smallest month in the used period: 2,029), empty headline, date outside the month, duplicate ids | gate fails the run and marks the month `failed` | ML engineer |
 | Stale output | maximum date in the prediction table equals the maximum date in the latest input batch | alert if not equal after 1 hour | ML engineer |
 | Prediction drift | Jensen-Shannon divergence of predicted-category distribution against the training reference | above 0.1 per weekly window (Assumption) | ML engineer |
 | Input drift | share of empty descriptions and mean headline length against reference | change above 3 sigma (Assumption) | ML engineer |
@@ -276,7 +292,8 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 
 ### 6.8 Integration points
 
-- **Upstream:** the data owner is HuffPost (public archive, static snapshot for this project). Contract: a JSON-lines file with the fields `headline`, `short_description`, `category`, `date`; any other category string or missing field fails the quality gate. Assumption: no notice is given when the schema changes, which is why the gate checks the category set on every batch.
+- **Upstream:** the data owner is HuffPost (public archive, static snapshot for this project). Contract: a JSON-lines file with the fields `headline`, `short_description`, `category`, `date`, `link`; the Airflow task `validate` fails on a missing column, an empty batch, an unparseable date or a date outside the data interval, and `quality_check` fails on any category outside the 33 canonical ones. Assumption: no notice is given when the schema changes, which is why the category set is checked on every batch.
+- **Between pipeline and training:** the table `dwh.batch_status` (one row per month: `pending`, `passed` or `failed`, row count, problems). Consumers read only months with status `passed`.
 - **Downstream:** the feed routing service. Contract: `POST /predict` with `headline` and optional `short_description`, returns `category`, `confidence`, `model_version`; 503 means route to the manual queue.
 
 ### 6.9 Risks and uncertainties
@@ -286,7 +303,7 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 | Source changes its category scheme without notice (it already did in 2014 and 2017) | Versioned mapping table; quality gate fails on unknown category strings |
 | Editorial section is a noisy label (overlapping topics such as WELLNESS and HEALTHY LIVING) | Merge known duplicates; report per-class F1; treat macro-F1 as relative, not absolute |
 | Class imbalance (POLITICS about 35,600 rows, EDUCATION about 1,000) | Class-weighted loss; macro-F1 as optimizing metric |
-| About 9.4% of rows without description | Empty string plus `has_description` flag; monitor the rate |
+| About 10% of rows without description (10.3% in the used period) | Empty string plus `has_description` flag; monitor the rate |
 | Dense data stops in 2018 | Use 2012-02 to 2017-12 only; state it in the model card |
 | Dataset license limits use | Check license before submission; no redistribution of data in the repository |
 | Cloud cost estimate is off | Re-check in the calculator; relax freshness first (see 6.7) |
@@ -305,7 +322,24 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 
 ### 7.2 Lab 2 results
 
-Placeholder: DVC data versioning, idempotent Airflow pipeline, quality gate, baseline and MLflow tracking results are added here in Lab 2.
+Evidence screenshots and pasted outputs are in the `README.md` (Lab 2 section); the numbers below come from the MLflow experiment `news-category-baselines`.
+
+**Data versioning.** `data/raw/News_Category_Dataset_v3.json` (83 MB, used whole) is tracked by DVC with the MinIO bucket `dvc` as the remote; md5 `bcd4791916daeac3fa5dc76786dd8bd5`. `make verify-data` compares it with the pointer in git.
+
+**Pipeline.** Airflow DAG `news_etl` runs `extract, validate, transform, load, build_features, quality_check` for one calendar month taken from `data_interval_start`. The month 2016-10 has 2,757 raw rows, 2,754 rows after cleaning (3 repeated headline-description pairs removed) and 2,754 feature rows. A rerun of the same interval gives the same three counts, because `load` deletes and reinserts the month in one transaction. The batch with 5% of rows set to the category `BREAKING NEWS` fails `quality_check`, the month is marked `failed` and no consumer reads it.
+
+**Baselines (time split: train 2012-02 to 2016-09, validation 2016-10 to 2016-12, test 2017):**
+
+| Model | Val macro-F1 | Val accuracy | Test macro-F1 | Test accuracy |
+|---|---|---|---|---|
+| Rule: majority class (POLITICS) | 0.0029 | 0.0419 | 0.0033 | 0.0481 |
+| TF-IDF + logistic regression | 0.4262 | 0.6199 | 0.3750 | 0.5846 |
+
+The trained model wins by a wide margin; the rule only knows the share of POLITICS. Macro-F1 falls from 0.426 on the three months after the training period to 0.375 on the year 2017. The category WORLD NEWS first appears in 2017-04, so part of this fall may come from a changed label set rather than drift in the text alone; I have not separated the two, that is a job for the Lab 4 monitoring. The success target in section 3 is now the measured test macro-F1 of 0.375.
+
+**Registry and lineage.** The model `news-category-classifier` is registered with the tags `data_hash`, `git_commit` and `run_id` on the version and the alias `champion`. `make reproduce` checks out the tagged commit, pulls the tagged data, retrains and compares validation and test macro-F1 with the registered run (tolerance 0.005; the observed difference is 0.0000).
+
+**What changed in this document:** 5.2 (actual source, grain, label delay, data version id, cleaning rules with measured counts), 5.3 (two baselines, feature table, serving-time source of every feature, no Feast), 5.4 (split sizes and leakage controls), 6.1 (data flow with the real component names), 6.2 (pinned versions), 6.4, 6.5, 6.8, the ingestion row in 6.6, and the target in section 3.
 
 ### 7.3 Lab 4 results
 
