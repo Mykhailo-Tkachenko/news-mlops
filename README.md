@@ -154,6 +154,61 @@ REPRODUCED
 
 The reproduced run is logged in MLflow with the tag `reproduces=ece7ba7278fa4b2a95c4f926121984a8`.
 
+## Lab 3: LLM baseline and retrieval
+
+The LLM component is treated like the Lab 2 model: versioned configuration, tracked runs, an evaluation set, lineage. Design: `docs/design.md` sections 5.1, 5.3, 5.4, 6.1 (retrieval pipeline diagram), 6.3, 6.7, 7.2.
+
+- **Job of the LLM.** (1) The Lab 2 task done by an LLM: zero-shot category prediction, same 33 labels, same metric. (2) Question answering over the project's own corpus with retrieval.
+- **Corpus.** Cleaned HuffPost articles of October 2016 (headline + description), from the DVC-versioned raw file through the shared cleaning function: **2,754 documents, 2,755 chunks**. Public dataset.
+- **One configuration file:** `configs/llm.yaml` holds the LLM server URL and model, temperature, max tokens, chunk size, overlap, embedding model, top-k, the sample size and the prompt paths. Code has no copies of these values; `--set key=value` overrides one value for an experiment and the override is logged.
+- **Prompts are files:** `prompts/classify_v1.txt`, `prompts/rag_answer_v1.txt`, `prompts/judge_v1.txt`. Every run logs the sha256 (first 12 characters) of each prompt it used (`prompt_*_hash`), of the evaluation set and of the config file. Editing a prompt gives a new hash on the next run; old runs keep theirs and the prompt file as an artifact.
+- **Inference: local vLLM** (OpenAI-compatible server) in Docker on the laptop CPU, model Qwen2.5-0.5B-Instruct. No API key. The code only knows the URL and model name from the config, so an API is a config change.
+- **Vector index: pgvector** in the PostgreSQL that already runs (image `pgvector/pgvector:pg16`), tables `rag.chunks` and `rag.indexes`. Embeddings: sentence-transformers `all-MiniLM-L6-v2` on CPU.
+
+### Run it
+
+```bash
+# once: build the vLLM CPU image on this Mac (the published ARM images exit with code 132 on Apple Silicon)
+git clone --depth 1 --branch v0.30.0 https://github.com/vllm-project/vllm.git ~/vllm-src
+cd ~/vllm-src && docker build -f docker/Dockerfile.cpu --target vllm-openai -t vllm-cpu:0.30.0 . && cd -
+
+make up            # MinIO, PostgreSQL with pgvector, MLflow, Airflow
+make llm-up        # vLLM with the model named in configs/llm.yaml (first start downloads it)
+make llm-smoke     # the server answers and lists the model
+make index         # corpus -> chunks -> embeddings -> pgvector; prints the counts
+make llm-classify  # LLM baseline on the Lab 2 task, next to the champion on the same sample
+make rag-sweep     # retrieval + answers for top_k = 1, 3, 5, one MLflow run each, prints the table
+```
+
+`make index` is idempotent: it deletes and rewrites the rows of its index id (a hash of data version, corpus window, chunking and embedding model) in one transaction. Expected output:
+
+<<PASTE the output of `make index`>>
+
+### Evaluation set
+
+`eval/rag_questions.jsonl`: 36 questions, each with the relevant article id and a reference answer. The questions were drafted with an LLM (Claude) from the corpus and then read and checked by me. They describe the article by its properties instead of quoting it (no four-word sequence of the target headline appears in any question), so retrieval cannot win by string overlap.
+
+### Results
+
+LLM baseline on the Lab 2 task (200 random articles of the 2017 hold-out, seed 42; macro-F1 over the classes present in the sample):
+
+<<PASTE the table printed by `make llm-classify`>>
+
+Retrieval and answers, **one parameter varied: top-k** (everything else as in `configs/llm.yaml`; hit rates are computed to depth 10 in every run, so they repeat; what changes with k is what the LLM sees, hit@top_k, the answer metric, tokens and latency):
+
+<<PASTE the table printed by `make rag-sweep`>>
+
+Answer metric: share of answers judged CORRECT by the LLM judge (`prompts/judge_v1.txt`) against the reference answer. The judge is the same 0.5B model, so I checked it by hand: <<N of 10 verdicts agreed with mine>> (column `human_correct` in `per_question.csv` of the top-k 5 run).
+
+### Cost and latency
+
+Every run logs tokens in and out as reported by the server, p50 and p95 latency over all its calls (36 answers and 36 judge calls; 200 calls for the classifier), the latency of the first, cold call, and the compute time. Money cost is 0 USD: inference runs on the laptop. Numbers per run are in the tables above and in MLflow. Inference choice and its costs: design 6.3 and 6.7.
+
+| Evidence | File |
+|---|---|
+| MLflow runs of the sweep with prompt hashes, hit rate, MRR, judge accuracy, latency | `docs/img/mlflow-rag-runs.png` |
+| LLM baseline next to the Lab 2 models in `news-category-baselines` | `docs/img/mlflow-llm-baseline.png` |
+
 ## Maturity scorecard
 
 | Property | Evidence a reviewer checks | Added in |
@@ -165,6 +220,9 @@ The reproduced run is logged in MLflow with the tag `reproduces=ece7ba7278fa4b2a
 | Quality gate present | `quality_check` fails the run on the broken batch (`fault=unknown_category`), screenshot `docs/img/quality-gate-failed.png` | Lab 2 |
 | Experiments tracked | MLflow runs of both baselines with params, metrics, `data_hash` and `git_commit`, `docs/img/mlflow-runs.png` | Lab 2 |
 | Model registered with lineage | `news-category-classifier` version tagged with data hash and commit, alias `champion`; `make reproduce` rebuilds it within 0.005 macro-F1 | Lab 2 |
+| LLM component evaluated | `make rag-sweep`: 36-question set, hit rate at 1/3/5/10, MRR and judge accuracy logged as MLflow runs (experiment `news-llm-rag`); LLM baseline macro-F1 next to the Lab 2 model | Lab 3 |
+| Prompts versioned | `prompts/*.txt`; `prompt_*_hash` param on every LLM run, prompt files logged as artifacts | Lab 3 |
+| Cost and latency recorded | `llm_tokens_in/out`, `llm_cost_usd` (0, local), `llm_compute_s`, `llm_latency_p50_s`, `llm_latency_p95_s`, `llm_latency_first_call_s` on every run | Lab 3 |
 
 ## Decisions and known limits
 
@@ -177,7 +235,11 @@ The reproduced run is logged in MLflow with the tag `reproduces=ece7ba7278fa4b2a
 
 ```text
 dags/            Airflow DAG (news_etl.py), pipeline tasks (news_pipeline.py), shared cleaning (news_cleaning.py)
-src/             lineage.py (data hash, commit), train.py (baselines + MLflow), reproduce.py
+src/             lineage.py (data hash, commit), train.py (baselines + MLflow), reproduce.py,
+                 llm_common.py, rag_index.py (make index), rag_eval.py (make rag-eval/rag-sweep), llm_classify.py
+configs/llm.yaml all Lab 3 settings
+prompts/         versioned prompt files
+eval/            evaluation set
 data/raw/        DVC-tracked raw data (pointer file only in git)
 infra/           Dockerfiles and SQL for the compose stack
 docs/design.md   design document

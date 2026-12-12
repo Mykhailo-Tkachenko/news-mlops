@@ -1,6 +1,6 @@
 # Design document: dynamic news classification
 
-Status: revised in Lab 2 (sections 5.2 to 5.4, 6.1, 6.2, 6.4, 6.5, 6.8 and 7.2 changed). Follows the ml-design-docs template. Items marked **Assumption** are numbers or decisions I proceed with until a later lab replaces them with evidence.
+Status: revised in Lab 3 (sections 5.1, 5.3, 5.4, 6.1, 6.2, 6.3, 6.7, 7.1 and 7.2 changed; Lab 2 revisions kept). Follows the ml-design-docs template. Items marked **Assumption** are numbers or decisions I proceed with until a later lab replaces them with evidence.
 
 ## 1 Overview
 
@@ -59,6 +59,13 @@ Single-label, multi-class text classification: given a headline and short descri
 
 **Rejected framing:** multi-label classification. Each article has exactly one editorial category in the data, so multi-label ground truth does not exist, and a multi-label design could not be evaluated.
 
+**LLM component (Lab 3).** Shape: *same task, done by an LLM*, plus retrieval over the project's own corpus.
+
+1. **LLM baseline for the Lab 2 task.** A local instruct model (Qwen2.5-0.5B-Instruct on vLLM) predicts one of the same 33 categories from the same headline and description, zero-shot, with the prompt `prompts/classify_v1.txt`. It is scored with the same metric (macro-F1) on a fixed random sample of 200 articles of the 2017 hold-out, and the registered Lab 2 model is scored on the very same sample, so the two numbers sit side by side in the MLflow experiment `news-category-baselines`.
+2. **Question answering over the news archive.** An editor asks a question about what was reported ("which golfer sealed the American win in the team tournament?"); the system retrieves the nearest articles from a vector index and the LLM answers only from them (`prompts/rag_answer_v1.txt`), citing the article number. This is the job the Lab 5 agent will call as a tool.
+
+**Corpus:** the cleaned HuffPost articles of October 2016 (headline + short description), **2,754 documents, 2,755 chunks** (one article is longer than one chunk). It comes from the same DVC-versioned raw file as the classifier (md5 `bcd4791916daeac3fa5dc76786dd8bd5`) through the same cleaning function; the dataset is public (Kaggle). One month keeps the index small enough to rebuild in about a minute on a laptop CPU and is plenty to measure a retriever.
+
 ### 5.2 Data
 
 **Source and data version.** One source: the HuffPost News Category Dataset v3 (Kaggle file `News_Category_Dataset_v3.json`, JSON lines, 209,527 articles from 2012-01-28 to 2022-09-23, 42 raw categories). Fields: `headline`, `short_description`, `category`, `authors`, `date`, `link`. The file is stored unchanged in DVC, with a MinIO bucket (`s3://dvc`) as the remote. **Data version id: md5 `bcd4791916daeac3fa5dc76786dd8bd5`**, recorded in the committed pointer `data/raw/News_Category_Dataset_v3.json.dvc`. The file is 87,295,572 bytes (83 MB), so it is used whole, without sampling. Every MLflow run and registered model version carries this hash as the tag `data_hash`. License to be confirmed on the Kaggle dataset page before submission (Assumption: usable for coursework).
@@ -106,6 +113,10 @@ After cleaning, 191,426 rows remain. 19,712 raw rows (10.3%) have an empty descr
 
 **Trained baseline:** TF-IDF (word 1-2 grams, `min_df` 3, 100,000 features, sublinear term frequency) on headline plus description, then class-weighted logistic regression (C = 5). Chosen because it is trivial to rebuild and gives the first honest number. Measured results are in 7.2.
 
+**LLM baseline (Lab 3):** zero-shot Qwen2.5-0.5B-Instruct served by vLLM, temperature 0, `max_tokens` 128; the reply is mapped to one of the 33 labels (exact match, then the longest label contained in the reply; anything else counts as wrong and is reported as `invalid_label_rate`). Results in 7.2.
+
+**Retrieval pipeline (Lab 3):** corpus to word-window chunks (`chunk_size` 64 words, `overlap` 16) to sentence-transformers `all-MiniLM-L6-v2` embeddings (384 dimensions, normalized, CPU) to pgvector in the existing PostgreSQL (`rag.chunks`, cosine distance, exact search). Query path: question to the same embedding model to top-k chunks (`top_k` 5) to the answer prompt to the LLM. Every one of these settings lives in `configs/llm.yaml` and nowhere else. Most articles (headline + description, median 22 words) fit in one chunk, so chunk size barely matters for this corpus; top-k is the parameter that changes what the LLM sees.
+
 **Candidate:** a frozen sentence-embedding model followed by a linear classification head (Assumption; chosen only if it beats the baseline on validation macro-F1 by a meaningful margin, otherwise the baseline stays in production).
 
 **Feature table.** `features.article_features` in PostgreSQL, one row per article and `feature_version` (currently `v1`), filled by the Airflow task `build_features`; `event_timestamp` is the article's publication date. The Lab 2 model uses the text only; the three derived features are stored for input monitoring in Lab 4 (empty-description rate, mean headline length) and possible later use.
@@ -131,6 +142,15 @@ Excluded on purpose: `authors` (personal data, and a leak-like proxy for categor
 - **Offline metric:** macro-F1 (optimizing), with accuracy reported alongside; per-class F1 comes with the candidate comparison in a later lab.
 - **Comparing a new model with the current one:** both are evaluated on the same most recent hold-out window; the new model is promoted only if macro-F1 is higher by at least 0.01 and no class with more than 1,000 test rows loses more than 0.05 F1 (Assumption).
 - **Lineage:** each run is tagged with the DVC hash of the data and the git commit of the code; a registered version repeats both, and `make reproduce` rebuilds it (tolerance 0.005 macro-F1).
+
+**LLM component evaluation (Lab 3):**
+
+- **Evaluation set:** `eval/rag_questions.jsonl`, 36 questions about October 2016 articles, each with the relevant article id and a reference answer. The questions were drafted with an LLM (Claude) from the corpus and read and checked by me. They ask for a thing by its properties, not its name or headline: a script checks that no four-word sequence of the target headline appears in the question.
+- **Retrieval metrics:** hit rate at 1, 3, 5, 10 and MRR (rank of the relevant article among distinct retrieved articles, depth 10), computed by `src/rag_eval.py` and logged as an MLflow run (experiment `news-llm-rag`).
+- **Answer metric:** share of answers an LLM judge marks CORRECT against the reference (`prompts/judge_v1.txt`, hashed like every prompt). Also logged: the share of "I don't know" answers and of citations to an article number that was not in the context. The judge is the same 0.5B model as the answerer, which favours its own style and is weak at paraphrase; I hand-checked a sample of its verdicts (7.2). Changing the judge prompt changes its hash, so a silent judge change shows up as a new `prompt_judge_hash` in the runs table.
+- **One parameter at a time:** `make rag-sweep` runs top-k = 1, 3, 5 with everything else fixed; the table is in 7.2 and the README.
+- **Lineage:** every LLM run logs the model id, temperature, max tokens, top-k, chunking, embedding model, the hashes of the prompt files, of the evaluation set and of `configs/llm.yaml`, the index id (a hash of data version, corpus window, chunking and embedding model), the DVC data hash and the git commit.
+- **Index and config cannot drift apart:** the evaluation refuses to run if no index with the id computed from the current config exists (`make index` first).
 
 ### 5.5 Human in the loop
 
@@ -200,6 +220,30 @@ flowchart LR
 
 The seven layers are all used in the design. The feature layer is thin (token counts and a flag next to the cleaned text); in Lab 2 it is a PostgreSQL table with a `feature_version` column, and the one definition of `token_count` shared by training and serving takes the place of a feature store (5.3). The training script reads the DVC-pinned file through the same cleaning function, so a model can be rebuilt from a git commit and a data hash without a running warehouse; the `quality_check` status gates the warehouse tables that downstream consumers read.
 
+#### Retrieval pipeline (Lab 3)
+
+```mermaid
+flowchart LR
+  subgraph ING["Ingestion: make index"]
+    C["Corpus<br/>HuffPost articles 2016-10<br/>DVC md5 bcd4791916da...<br/>2,754 documents"] --> CH["Chunk<br/>64 words, overlap 16"]
+    CH --> E["Embed<br/>all-MiniLM-L6-v2, CPU"]
+    E --> IX[("pgvector in PostgreSQL 16<br/>rag.chunks, rag.indexes<br/>2,755 chunks")]
+  end
+  CFG[/"configs/llm.yaml<br/>chunk size, overlap,<br/>embedding model, top-k,<br/>LLM URL and model"/]
+  subgraph QRY["Query path: src/rag_eval.py (Lab 4: the RAG service)"]
+    Q["Question<br/>eval/rag_questions.jsonl<br/>(later: an editor, the agent)"] --> R["Retrieve top-k<br/>k = 5"]
+    R --> L["LLM: vLLM 0.30.0, CPU in Docker<br/>Qwen2.5-0.5B-Instruct<br/>prompts/rag_answer_v1.txt"]
+    L --> A["Answer with article number<br/>MLflow run: tokens, p50, p95"]
+  end
+  IX -->|"nearest chunks"| R
+  CFG -.-> CH
+  CFG -.-> E
+  CFG -.-> R
+  CFG -.-> L
+```
+
+Corpus in, answer out, every setting in one file. The evaluation loop runs the query path over the 36 questions, scores retrieval and answers (judge prompt `prompts/judge_v1.txt`), logs one MLflow run per configuration and changes one parameter (top-k: 1, 3, 5) per run.
+
 #### Deployment, first draft
 
 ```mermaid
@@ -227,9 +271,11 @@ Lab 2 runs the stack with Docker Compose on one laptop (MinIO, PostgreSQL, MLflo
 |---|---|---|---|---|
 | MinIO (object storage, data lake) | MinIO-compatible `pgsty/silo:RELEASE.2026-09-16T00-00-00Z`; buckets `dvc` and `mlflow` | Amazon S3 | Cloud Storage | Blob Storage |
 | DVC (data versioning, remote on MinIO) | DVC 3.67.1 with dvc-s3 3.3.0 | S3 remote | GCS remote | Azure Blob remote |
-| PostgreSQL (warehouse, MLflow and Airflow metadata) | PostgreSQL 16; databases `warehouse`, `mlflow`, `airflow` | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL |
+| PostgreSQL (warehouse, MLflow and Airflow metadata, vector index) | PostgreSQL 16 with pgvector; databases `warehouse`, `mlflow`, `airflow` | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL |
 | Airflow (orchestrator) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory |
 | MLflow (tracking and registry) | MLflow 3.16.1, PostgreSQL backend, MinIO artifacts through the artifact proxy | SageMaker with MLflow | Vertex AI Experiments and Model Registry | Azure ML with MLflow |
+| Vector store (Lab 3) | pgvector in the same PostgreSQL 16 (image `pgvector/pgvector:pg16`), schema `rag` | OpenSearch Serverless vector search | Vertex AI Vector Search | Azure AI Search |
+| LLM inference (Lab 3) | vLLM 0.30.0, CPU image built locally, Qwen2.5-0.5B-Instruct; sentence-transformers `all-MiniLM-L6-v2` for embeddings | Amazon Bedrock | Vertex AI generative AI | Azure OpenAI |
 | Feast (feature store, optional) | not used in Lab 2 (see 5.3) | SageMaker Feature Store | Vertex AI Feature Store | Azure ML managed feature store |
 | Evidently (model and data monitoring), Lab 4 | Evidently | SageMaker Model Monitor | Vertex AI Model Monitoring | Azure ML model monitoring |
 | Prometheus, Grafana (metrics, dashboards), Lab 4 | Prometheus, Grafana | Amazon CloudWatch | Cloud Monitoring | Azure Monitor |
@@ -243,6 +289,7 @@ Python 3.12 or newer; library versions (scikit-learn, pandas, and the rest) are 
 - **Throughput budget:** 5 requests per second sustained, 10 at peak, on one replica (Assumption).
 - **Latency budget:** p95 at most 200 ms per request, dominated by vectorization and one linear layer; no GPU needed.
 - **Batch versus online:** online for new articles (a routing decision is needed at publication), batch for backfills and the monthly evaluation. Reason: online needs a single-article answer in milliseconds, while backfills are throughput-bound and run on a schedule.
+- **LLM component (Lab 3), local inference versus an API.** I run the LLM locally: vLLM 0.30.0 in Docker on the CPU of a MacBook Pro M4 (image built on the laptop from the vLLM source, `--shm-size 1g`, 2 GB KV cache), model Qwen2.5-0.5B-Instruct, about 0.5 billion parameters, unquantized (bf16 weights, about 1 GB), no GPU. Measured latency: <<p50 and p95 of the RAG answer calls at top-k 5 from 7.2>>. That is far outside the 200 ms budget of the classifier, so the LLM is not on the routing path: it answers editors' questions and serves the Lab 5 agent, where a few seconds are acceptable; the routing decision stays with the Lab 2 model. Costs on each side: an API would answer faster and better and cost money per token, send the corpus and questions to a third party, and depend on a model that can change behind the same name; local inference costs no money and keeps the data on the laptop, but needs about 7 GB of memory, a self-built image, and is slow and weak (0.5B). For coursework on a public corpus, I accept the quality and latency cost in exchange for zero money, no keys and reproducible runs.
 
 ### 6.4 Security
 
@@ -290,6 +337,8 @@ Estimated monthly cost of the AWS column if the system ran in the cloud. **All n
 
 If the real cost were ten times higher, the most likely wrong assumption is MWAA being always on at the smallest size; the first thing to relax would be the 1-hour freshness requirement, which allows replacing MWAA with Airflow on the existing EKS cluster and running the DAG only on schedule.
 
+**LLM component, measured (Lab 3).** Local inference on the laptop, so the money cost of every Lab 3 run is 0 USD; the resource used is CPU time of the vLLM container, logged per run as `llm_compute_s` together with tokens in and out. From my runs: <<per-request numbers from 7.2 (Lab 3): tokens in/out per answer and compute seconds per answer>>. For comparison, the same token counts on a hosted API at about 0.1 USD per million input tokens and 0.4 USD per million output tokens (a small-model price class, Assumption) would cost well under 0.01 USD per evaluation run; the LLM is not a cost driver at this volume, latency and quality are. In the cloud column, the equivalent is Amazon Bedrock (per-token billing) or a GPU instance for self-hosting, which would dominate the monthly total above if kept always on.
+
 ### 6.8 Integration points
 
 - **Upstream:** the data owner is HuffPost (public archive, static snapshot for this project). Contract: a JSON-lines file with the fields `headline`, `short_description`, `category`, `date`, `link`; the Airflow task `validate` fails on a missing column, an empty batch, an unparseable date or a date outside the data interval, and `quality_check` fails on any category outside the 33 canonical ones. Assumption: no notice is given when the schema changes, which is why the category set is checked on every batch.
@@ -319,8 +368,13 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 | Keep all 42 raw categories | no mapping logic, no information lost | duplicated and overlapping classes make labels inconsistent over time and depress macro-F1 | mapping to 33 classes is cheaper and the mapping is itself a versioned, testable artifact |
 | Streaming ingestion with Kafka and Spark | closer to real-time newsroom | much more infrastructure, no benefit for a monthly replay | batch Airflow DAG is enough and fits the 4 GB local budget |
 | Random train-test split | simple, standard | leaks future events into training, overestimates quality | time-based split matches how the system will be used |
+| LLM through a hosted API (for example a small OpenAI or Groq model) instead of local vLLM | better answers, lower latency, no image to build | per-token cost, a key to manage, corpus leaves the laptop, the model can change behind the same name, free tiers change without notice | rejected for Lab 3: zero cost and reproducible local runs matter more than answer quality here; the code is OpenAI-compatible, so switching is a change of `configs/llm.yaml` |
+| Qdrant as the vector store | dedicated ANN store, filtering, scales further | one more service and backup to run | pgvector reuses the PostgreSQL already in the stack; 2,755 chunks need no ANN index |
+| LLM as the router in place of the Lab 2 classifier | no training needed, handles new categories by prompt | seconds instead of milliseconds per article, lower macro-F1 (7.2) | the classifier stays on the routing path; the LLM is an auxiliary component |
 
-### 7.2 Lab 2 results
+### 7.2 Results
+
+#### Lab 2
 
 Evidence screenshots and pasted outputs are in the `README.md` (Lab 2 section); the numbers below come from the MLflow experiment `news-category-baselines`.
 
@@ -340,6 +394,20 @@ The trained model wins by a wide margin; the rule only knows the share of POLITI
 **Registry and lineage.** The model `news-category-classifier` is registered with the tags `data_hash`, `git_commit` and `run_id` on the version and the alias `champion`. `make reproduce` checks out the tagged commit, pulls the tagged data, retrains and compares validation and test macro-F1 with the registered run (tolerance 0.005; the observed difference is 0.0000).
 
 **What changed in this document:** 5.2 (actual source, grain, label delay, data version id, cleaning rules with measured counts), 5.3 (two baselines, feature table, serving-time source of every feature, no Feast), 5.4 (split sizes and leakage controls), 6.1 (data flow with the real component names), 6.2 (pinned versions), 6.4, 6.5, 6.8, the ingestion row in 6.6, and the target in section 3.
+
+#### Lab 3
+
+All numbers come from my own runs on the laptop, logged in MLflow (experiments `news-category-baselines` and `news-llm-rag`).
+
+**LLM baseline on the Lab 2 task** (same 200 articles of the 2017 hold-out, seed 42):
+
+<<PASTE the table printed by `make llm-classify`>>
+
+**Retrieval and answers, one parameter varied (top-k), everything else as in `configs/llm.yaml`:**
+
+<<PASTE the table printed by `make rag-sweep`>>
+
+**Judge check:** <<how many of 10 hand-checked verdicts agreed with mine>>.
 
 ### 7.3 Lab 4 results
 
