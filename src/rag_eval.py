@@ -68,6 +68,24 @@ def cited_numbers(answer: str) -> list[int]:
     return [int(x) for x in re.findall(r"\[(\d+)\]", answer)]
 
 
+STOPWORDS = set("""a an the and or but of to in on at for from by with as is are was were be been it its this that
+these those he she they his her their him them we you i not no so than then there what which who whom how
+why when where said says say also would could should will can about after before over into out up down more
+most just only very""".split())
+
+
+def key_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9$,.']+", text.lower().replace(",", "")) if w.strip(".'") not in STOPWORDS
+            and len(w.strip(".'")) > 2}
+
+
+def reference_recall(answer: str, reference: str) -> float:
+    """Share of the reference's content words that appear in the answer. No LLM involved."""
+    ref = {w.strip(".'") for w in key_words(reference)}
+    ans = {w.strip(".'") for w in key_words(answer)}
+    return len(ref & ans) / len(ref) if ref else 0.0
+
+
 def judge_verdict(text: str) -> int:
     word = text.strip().upper()
     return 1 if word.startswith("CORRECT") else 0
@@ -111,15 +129,27 @@ def evaluate(cfg: dict, overrides: list[str], embedder, retrieval_only: bool = F
             row.update({"answer": answer, "cited": cites,
                         "cited_out_of_range": any(c < 1 or c > len(context_chunks) for c in cites),
                         "says_dont_know": "don't know" in answer.lower(),
+                        "reference_recall": reference_recall(answer, q["reference_answer"]),
                         "judge_raw": verdict_text, "judge_correct": judge_verdict(verdict_text),
                         "human_correct": ""})
         rows.append(row)
+
+    if llm is not None:
+        # Judge control: every question again, with the reference answer of ANOTHER question as the
+        # candidate. An honest judge says WRONG; the share of CORRECT is the judge's false positive rate.
+        for i, row in enumerate(rows):
+            wrong = rows[(i + len(rows) // 2) % len(rows)]["reference"]
+            text = judge.complete(judge_tmpl.format(question=row["question"], reference=row["reference"],
+                                                    answer=wrong))
+            row["judge_control_correct"] = judge_verdict(text)
     conn.close()
 
     metrics = retrieval_metrics(ranks, top_k)
     if llm is not None:
         n = len(rows)
         metrics["answer_judge_accuracy"] = sum(r["judge_correct"] for r in rows) / n
+        metrics["answer_reference_recall"] = sum(r["reference_recall"] for r in rows) / n
+        metrics["judge_control_false_positive_rate"] = sum(r["judge_control_correct"] for r in rows) / n
         metrics["answer_dont_know_rate"] = sum(r["says_dont_know"] for r in rows) / n
         metrics["answer_cited_out_of_range_rate"] = sum(r["cited_out_of_range"] for r in rows) / n
         metrics.update(llm.stats.metrics("llm", cfg["llm"]["price_in_per_mtok"], cfg["llm"]["price_out_per_mtok"]))
@@ -156,7 +186,8 @@ def evaluate(cfg: dict, overrides: list[str], embedder, retrieval_only: bool = F
 
 
 TABLE_HEAD = ("| varied | value | hit@1 | hit@3 | hit@5 | hit@10 | hit@top_k | MRR | judge accuracy "
-              "| LLM p50 s | LLM p95 s | tokens in / out |\n|---|---|---|---|---|---|---|---|---|---|---|---|")
+              "| judge on wrong answers | reference recall | LLM p50 s | LLM p95 s | tokens in / out |\n"
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 
 
 def table_row(name: str, value, m: dict) -> str:
@@ -166,6 +197,7 @@ def table_row(name: str, value, m: dict) -> str:
     tokens = f"{m['llm_tokens_in']} / {m['llm_tokens_out']}" if "llm_tokens_in" in m else "-"
     return (f"| {name} | {value} | {f('hit_rate_at_1')} | {f('hit_rate_at_3')} | {f('hit_rate_at_5')} "
             f"| {f('hit_rate_at_10')} | {f('hit_rate_at_top_k')} | {f('mrr')} | {f('answer_judge_accuracy')} "
+            f"| {f('judge_control_false_positive_rate')} | {f('answer_reference_recall')} "
             f"| {f('llm_latency_p50_s', '{:.2f}')} | {f('llm_latency_p95_s', '{:.2f}')} | {tokens} |")
 
 
