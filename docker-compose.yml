@@ -43,7 +43,8 @@ services:
         aws --endpoint-url http://minio:9000 s3 mb s3://mlflow || true
 
   postgres:
-    image: postgres:16
+    # PostgreSQL 16 with the pgvector extension (Lab 3 vector index); same data volume as before.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -112,7 +113,26 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
+  # Lab 3: local LLM, OpenAI-compatible. The image is built on this machine from the vLLM source
+  # (see README); started only with `make llm-up` (profile llm), so `make up` does not need it.
+  vllm:
+    image: vllm-cpu:0.30.0
+    profiles: ["llm"]
+    entrypoint: ["vllm", "serve"]
+    command:
+      - ${VLLM_MODEL:-Qwen/Qwen2.5-0.5B-Instruct}
+      - --max-model-len=4096
+      - --port=8000
+    environment:
+      VLLM_CPU_KVCACHE_SPACE: "2"
+    shm_size: 1g
+    ports:
+      - "8000:8000"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+
 volumes:
+  hf-cache:
   minio-data:
   postgres-data:
   airflow-logs:

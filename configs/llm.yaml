@@ -1,0 +1,56 @@
+# Lab 3: every setting of the LLM component lives here, and only here.
+# Code reads this file; the index, the evaluation and (in Lab 4) the service use the same values.
+# Override one value for an experiment with --set key=value; the override is logged on the run.
+
+llm:
+  # OpenAI-compatible endpoint. Local vLLM by default (docker compose --profile llm, see Makefile).
+  base_url: http://localhost:8000/v1
+  model: Qwen/Qwen2.5-0.5B-Instruct
+  api_key_env: LLM_API_KEY          # name of the env variable; vLLM ignores the key, an API needs it
+  temperature: 0.0
+  max_tokens: 128
+  timeout_s: 120
+  # Price per million tokens. 0 for local inference: the cost is the laptop CPU time, logged separately.
+  price_in_per_mtok: 0.0
+  price_out_per_mtok: 0.0
+
+judge:
+  # LLM-as-judge for the answer metric. Same server and model by default (a known bias, see design 5.4).
+  base_url: http://localhost:8000/v1
+  model: Qwen/Qwen2.5-0.5B-Instruct
+  temperature: 0.0
+  max_tokens: 8
+
+prompts:
+  classify: prompts/classify_v1.txt
+  answer: prompts/rag_answer_v1.txt
+  judge: prompts/judge_v1.txt
+
+corpus:
+  # Articles of one month, read from the DVC-versioned raw file through the shared cleaning function.
+  start: "2016-10-01"
+  end: "2016-11-01"            # exclusive
+
+chunking:
+  chunk_size: 64               # words per chunk
+  overlap: 16                  # words shared by neighbouring chunks
+
+embedding:
+  model: sentence-transformers/all-MiniLM-L6-v2
+  query_prefix: ""
+  passage_prefix: ""
+  batch_size: 64
+
+retrieval:
+  top_k: 5
+  max_depth: 10                # how deep hit rate and MRR look, independent of top_k
+
+classification:
+  # The LLM baseline for the Lab 2 task: same labels, same metric, a fixed sample of the 2017 test period.
+  sample_size: 200
+  sample_seed: 42
+
+eval:
+  questions: eval/rag_questions.jsonl
+  experiment_rag: news-llm-rag
+  experiment_classify: news-category-baselines   # same experiment as the Lab 2 baselines

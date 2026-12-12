@@ -1,0 +1,9 @@
+You are an editor at a news website. Assign the news article below to exactly one section.
+
+Allowed sections:
+{labels}
+
+Article headline: {headline}
+Article summary: {description}
+
+Reply with the section name only, copied exactly from the list, and nothing else.

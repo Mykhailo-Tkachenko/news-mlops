@@ -1,0 +1,9 @@
+Answer the question using only the news articles below. Each article starts with its number in square brackets.
+If the articles do not contain the answer, reply exactly: I don't know.
+Answer in one or two sentences and end with the number of the article you used, for example [2].
+
+Articles:
+{context}
+
+Question: {question}
+Answer:

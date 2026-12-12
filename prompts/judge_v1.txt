@@ -1,0 +1,8 @@
+You grade answers to questions about news articles.
+Compare the candidate answer with the reference answer. The candidate is correct if it states the key fact of the reference, even in other words. It is wrong if it misses the key fact, contradicts it, or says it does not know.
+
+Question: {question}
+Reference answer: {reference}
+Candidate answer: {answer}
+
+Reply with one word: CORRECT or WRONG.
