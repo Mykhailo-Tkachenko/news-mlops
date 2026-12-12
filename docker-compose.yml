@@ -50,7 +50,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: warehouse
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5433}:5432"  # 5433 on the host: 5432 is often taken by a local PostgreSQL
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro

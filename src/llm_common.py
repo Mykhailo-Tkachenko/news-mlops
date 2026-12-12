@@ -90,7 +90,7 @@ def pg_dsn() -> str:
     user = os.environ.get("POSTGRES_USER", "postgres")
     password = os.environ.get("POSTGRES_PASSWORD", "")
     host = os.environ.get("POSTGRES_HOST", "localhost")
-    port = os.environ.get("POSTGRES_PORT", "5432")
+    port = os.environ.get("POSTGRES_PORT", "5433")
     return f"postgresql://{user}:{password}@{host}:{port}/warehouse"
 
 

@@ -294,7 +294,7 @@ Python 3.12 or newer; library versions (scikit-learn, pandas, and the rest) are 
 ### 6.4 Security
 
 - **Secrets:** local credentials live in an untracked `.env` file (in `.gitignore`); only `.env.example` with placeholder values is committed. DVC credentials are kept in `.dvc/config.local` or in the environment, never in `.dvc/config`. In Lab 4 they move to Kubernetes Secrets; in the cloud they would be in a managed secrets service.
-- **Local-only shortcuts in Lab 2:** Airflow runs with `SIMPLE_AUTH_MANAGER_ALL_ADMINS` (no login) and the service ports (MinIO 9000/9001, PostgreSQL 5432, MLflow 5001, Airflow 8080) are published on the laptop. This is acceptable for a single-user local stack and would be replaced by real authentication and private networking before any shared deployment.
+- **Local-only shortcuts in Lab 2:** Airflow runs with `SIMPLE_AUTH_MANAGER_ALL_ADMINS` (no login) and the service ports (MinIO 9000/9001, PostgreSQL 5433 (5432 is taken by a local install), MLflow 5001, Airflow 8080) are published on the laptop. This is acceptable for a single-user local stack and would be replaced by real authentication and private networking before any shared deployment.
 - **Who may call the service:** only the feed routing service, using an API key sent in a header (Assumption); the service is not exposed outside the cluster.
 - **Images and dependencies:** image tags and library versions are pinned (6.2, `uv.lock`).
 
