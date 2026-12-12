@@ -130,6 +130,8 @@ def evaluate(cfg: dict, overrides: list[str], embedder, retrieval_only: bool = F
         **flat_params(cfg, ("retrieval", "chunking", "embedding", "corpus")),
         "llm.model": cfg["llm"]["model"], "llm.base_url": cfg["llm"]["base_url"],
         "llm.temperature": cfg["llm"]["temperature"], "llm.max_tokens": cfg["llm"]["max_tokens"],
+        "llm.repetition_penalty": cfg["llm"].get("repetition_penalty", "server default"),
+        "judge.repetition_penalty": cfg["judge"].get("repetition_penalty", "server default"),
         "judge.model": cfg["judge"]["model"],
         "prompt_answer_file": cfg["prompts"]["answer"], "prompt_answer_hash": file_hash(cfg["prompts"]["answer"]),
         "prompt_judge_file": cfg["prompts"]["judge"], "prompt_judge_hash": file_hash(cfg["prompts"]["judge"]),

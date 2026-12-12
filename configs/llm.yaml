@@ -9,6 +9,9 @@ llm:
   api_key_env: LLM_API_KEY          # name of the env variable; vLLM ignores the key, an API needs it
   temperature: 0.0
   max_tokens: 128
+  # vLLM otherwise takes repetition_penalty 1.1 from the model's generation_config.json, which
+  # penalizes copying a label from the prompt. Sent explicitly so the run, not the server, decides.
+  repetition_penalty: 1.0
   timeout_s: 120
   # Price per million tokens. 0 for local inference: the cost is the laptop CPU time, logged separately.
   price_in_per_mtok: 0.0
@@ -20,6 +23,7 @@ judge:
   model: Qwen/Qwen2.5-0.5B-Instruct
   temperature: 0.0
   max_tokens: 8
+  repetition_penalty: 1.0
 
 prompts:
   classify: prompts/classify_v1.txt

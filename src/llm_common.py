@@ -156,6 +156,8 @@ class LLM:
                 messages=[{"role": "user", "content": prompt}],
                 temperature=self.section["temperature"],
                 max_tokens=self.section["max_tokens"],
+                # vLLM-specific sampling settings; only sent when the config names them
+                extra_body={k: self.section[k] for k in ("repetition_penalty",) if k in self.section},
             )
         except Exception as exc:  # a failed call is a data point, not a crash
             self.stats.errors += 1
