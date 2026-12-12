@@ -114,7 +114,9 @@ The broken batch (`fault=unknown_category`, October 2016) marks the month as fai
 | Model | Val macro-F1 | Val accuracy | Test macro-F1 | Test accuracy |
 |---|---|---|---|---|
 | Rule: majority class | 0.0029 | 0.0419 | 0.0033 | 0.0481 |
-| TF-IDF + logistic regression | 0.4262 | 0.6199 | 0.3750 | 0.5846 |
+| TF-IDF + logistic regression | 0.4267 | 0.6217 | 0.3762 | 0.5862 |
+
+Numbers from `make register` (MLflow experiment `news-category-baselines`, scikit-learn 1.10.0, pandas 3.1.2, Python 3.12).
 
 The trained model clearly beats the rule (a rule that answers one of 33 classes cannot score on macro-F1). Its score also drops by 0.05 from validation to the 2017 hold-out, the first sign of the drift the rest of the project is about.
 

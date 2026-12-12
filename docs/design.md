@@ -17,7 +17,7 @@ News articles must be routed into editorial categories (politics, wellness, trav
 | Layer | Metric | Target | Role |
 |---|---|---|---|
 | Business / decision | Editor override rate (share of automatic labels changed by an editor) | at most 25% (Assumption, calibrated after the Lab 2 baseline) | outcome being monitored, lagging |
-| Model | Macro-F1 on the 2017 hold-out, 33 classes | at least 0.375, the baseline measured in Lab 2 (TF-IDF + logistic regression); a candidate must also pass the promotion rule in 5.4 | **optimizing** metric |
+| Model | Macro-F1 on the 2017 hold-out, 33 classes | at least 0.376, the baseline measured in Lab 2 (TF-IDF + logistic regression); a candidate must also pass the promotion rule in 5.4 | **optimizing** metric |
 | System | p95 latency of the prediction endpoint, and batch freshness | p95 at most 200 ms; predictions for a new batch available within 1 hour of arrival (Assumption) | **satisficing** metric |
 
 Accuracy is reported but not optimized, because the classes are imbalanced (POLITICS has about 35,600 rows, EDUCATION about 1,000 across the whole dataset).
@@ -333,9 +333,9 @@ Evidence screenshots and pasted outputs are in the `README.md` (Lab 2 section); 
 | Model | Val macro-F1 | Val accuracy | Test macro-F1 | Test accuracy |
 |---|---|---|---|---|
 | Rule: majority class (POLITICS) | 0.0029 | 0.0419 | 0.0033 | 0.0481 |
-| TF-IDF + logistic regression | 0.4262 | 0.6199 | 0.3750 | 0.5846 |
+| TF-IDF + logistic regression | 0.4267 | 0.6217 | 0.3762 | 0.5862 |
 
-The trained model wins by a wide margin; the rule only knows the share of POLITICS. Macro-F1 falls from 0.426 on the three months after the training period to 0.375 on the year 2017. The category WORLD NEWS first appears in 2017-04, so part of this fall may come from a changed label set rather than drift in the text alone; I have not separated the two, that is a job for the Lab 4 monitoring. The success target in section 3 is now the measured test macro-F1 of 0.375.
+The trained model wins by a wide margin; the rule only knows the share of POLITICS. Macro-F1 falls from 0.427 on the three months after the training period to 0.376 on the year 2017. The category WORLD NEWS first appears in 2017-04, so part of this fall may come from a changed label set rather than drift in the text alone; I have not separated the two, that is a job for the Lab 4 monitoring. The success target in section 3 is now the measured test macro-F1 of 0.376.
 
 **Registry and lineage.** The model `news-category-classifier` is registered with the tags `data_hash`, `git_commit` and `run_id` on the version and the alias `champion`. `make reproduce` checks out the tagged commit, pulls the tagged data, retrains and compares validation and test macro-F1 with the registered run (tolerance 0.005; the observed difference is 0.0000).
 
