@@ -7,3 +7,4 @@ data/processed/
 mlruns/
 .DS_Store
 data/interim/
+judge_check*.csv

@@ -161,7 +161,7 @@ The LLM component is treated like the Lab 2 model: versioned configuration, trac
 - **Job of the LLM.** (1) The Lab 2 task done by an LLM: zero-shot category prediction, same 33 labels, same metric. (2) Question answering over the project's own corpus with retrieval.
 - **Corpus.** Cleaned HuffPost articles of October 2016 (headline + description), from the DVC-versioned raw file through the shared cleaning function: **2,754 documents, 2,755 chunks**. Public dataset.
 - **One configuration file:** `configs/llm.yaml` holds the LLM server URL and model, temperature, max tokens, chunk size, overlap, embedding model, top-k, the sample size and the prompt paths. Code has no copies of these values; `--set key=value` overrides one value for an experiment and the override is logged.
-- **Prompts are files:** `prompts/classify_v1.txt`, `prompts/rag_answer_v1.txt`, `prompts/judge_v1.txt`. Every run logs the sha256 (first 12 characters) of each prompt it used (`prompt_*_hash`), of the evaluation set and of the config file. Editing a prompt gives a new hash on the next run; old runs keep theirs and the prompt file as an artifact.
+- **Prompts are files:** `prompts/classify_v1.txt`, `prompts/rag_answer_v1.txt` and `prompts/rag_answer_v2.txt` (v2 is in use), `prompts/judge_v1.txt`. Every run logs the sha256 (first 12 characters) of each prompt it used (`prompt_*_hash`), of the evaluation set and of the config file. Editing a prompt gives a new hash on the next run; old runs keep theirs and the prompt file as an artifact.
 - **Inference: local vLLM** (OpenAI-compatible server) in Docker on the laptop CPU, model Qwen2.5-0.5B-Instruct. No API key. The code only knows the URL and model name from the config, so an API is a config change.
 - **Vector index: pgvector** in the PostgreSQL that already runs (image `pgvector/pgvector:pg16`), tables `rag.chunks` and `rag.indexes`. Embeddings: sentence-transformers `all-MiniLM-L6-v2` on CPU.
 
@@ -196,17 +196,44 @@ chunks:    2755
 
 LLM baseline on the Lab 2 task (200 random articles of the 2017 hold-out, seed 42; macro-F1 over the classes present in the sample):
 
-<<PASTE the table printed by `make llm-classify`>>
+| run | change | sample macro-F1 | sample accuracy | invalid labels | p50 s | p95 s | tokens in / out (200 calls) |
+|---|---|---|---|---|---|---|---|
+| LLM zero-shot, Qwen2.5-0.5B-Instruct, run 1 | repetition_penalty 1.1 (taken by vLLM from the model's `generation_config.json`) | 0.0405 | 0.0150 | 0.455 | 0.35 | 0.57 | 48,215 / 800 |
+| LLM zero-shot, Qwen2.5-0.5B-Instruct, run 2 | `repetition_penalty: 1.0` in `configs/llm.yaml`, sent on every call | 0.0339 | 0.0300 | 0.120 | 0.32 | 0.48 | 48,215 / 832 |
+| Lab 2 champion (TF-IDF + logistic regression), same 200 articles | none | **0.4888** | **0.6300** | 0 | - | - | - |
+
+Run 1 answered `Educational`, `ELECTIONS`, `CROSS-SECTION`: the server's repetition penalty punishes tokens already in the prompt, which is exactly where the 33 labels are, so the model could not copy a label. Setting the penalty in the config (one change) cut invalid labels from 45.5% to 12%, but the 0.5B model still picks the wrong section almost every time. **The Lab 2 classifier wins by a wide margin** (macro-F1 0.489 against 0.034 on the same sample) at a fraction of the latency, so it stays on the routing path; the LLM is not a candidate for this task at this size.
 
 Retrieval and answers, **one parameter varied: top-k** (everything else as in `configs/llm.yaml`; hit rates are computed to depth 10 in every run, so they repeat; what changes with k is what the LLM sees, hit@top_k, the answer metric, tokens and latency):
 
-<<PASTE the table printed by `make rag-sweep`>>
+Answer prompt v2 (`prompts/rag_answer_v2.txt`), everything else as in `configs/llm.yaml`, 36 questions:
 
-Answer metric: share of answers judged CORRECT by the LLM judge (`prompts/judge_v1.txt`) against the reference answer. The judge is the same 0.5B model, so I checked it by hand: <<N of 10 verdicts agreed with mine>> (column `human_correct` in `per_question.csv` of the top-k 5 run).
+| top_k | hit@1 | hit@3 | hit@5 | hit@10 | hit@top_k | MRR | judge accuracy | judge on wrong answers | reference recall | LLM p50 s | LLM p95 s | tokens in / out (36 answers) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.722 | 0.833 | 0.889 | 0.917 | 0.722 | 0.789 | 1.000 | 1.000 | **0.373** | 1.10 | 2.17 | 5,928 / 832 |
+| 3 | 0.722 | 0.833 | 0.889 | 0.917 | 0.833 | 0.789 | 1.000 | 1.000 | 0.235 | 1.15 | 2.02 | 8,441 / 740 |
+| 5 | 0.722 | 0.833 | 0.889 | 0.917 | 0.889 | 0.789 | 1.000 | 1.000 | 0.262 | 1.12 | 2.24 | 11,012 / 895 |
+
+The same sweep with answer prompt v1 (`prompts/rag_answer_v1.txt`, different `prompt_answer_hash` in MLflow):
+
+| top_k | hit@top_k | judge accuracy | judge on wrong answers | reference recall | citation to an article not in the context | LLM p50 s | LLM p95 s | tokens in / out |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 0.722 | 1.000 | 1.000 | 0.219 | 0.889 | 0.23 | 1.86 | 5,748 / 604 |
+| 3 | 0.833 | 1.000 | 1.000 | 0.039 | 0.000 | 0.40 | 2.18 | 8,261 / 337 |
+| 5 | 0.889 | 1.000 | 1.000 | 0.056 | 0.000 | 0.25 | 2.12 | 10,832 / 325 |
+
+How to read it:
+
+- **Retrieval is good and does not depend on top-k** (hit rates are always computed to depth 10): the right article is first for 72% of the paraphrased questions, in the top 5 for 89%, MRR 0.79. What top-k changes is how many articles the LLM sees: hit@top_k rises from 0.72 to 0.89 and input tokens almost double.
+- **More context made the answers worse.** Reference recall (share of the reference answer's content words found in the answer, no LLM involved) is highest at top-k 1 (0.373) and drops at 3 and 5, although the right article is in the context more often. The 0.5B model is distracted by extra articles. With this model, top-k 1 is the setting to serve; with a larger model the trade-off should be measured again.
+- **The LLM judge does not work.** It says CORRECT for 100% of the answers, and also for 100% of deliberately wrong candidates (the reference answer of another question, the `judge on wrong answers` column). Its accuracy column therefore carries no information. I checked 10 of its verdicts by hand (prompt v1, top-k 5, `per_question.csv`): only 2 of the 10 answers were actually correct (q01, q08), so the judge agreed with me on 2 of 10. Reference recall is the answer metric I rely on; a stronger judge model (or a hand rubric) is the next step.
+- **Prompt v1 was the bug behind the worst numbers.** It said "end with the number of the article, for example [2]"; the model copied the example and answered just `[2]` (7 of 10 hand-checked answers). With top-k 1 only article [1] exists, so 89% of its citations pointed at an article the retriever never returned. Prompt v2 drops the example and puts the instruction after the articles.
+
+Answer metrics: reference recall (no LLM), and the LLM judge (`prompts/judge_v1.txt`) with a control on deliberately wrong answers; both are logged on every run, the judge is shown above not to be trustworthy.
 
 ### Cost and latency
 
-Every run logs tokens in and out as reported by the server, p50 and p95 latency over all its calls (36 answers and 36 judge calls; 200 calls for the classifier), the latency of the first, cold call, and the compute time. Money cost is 0 USD: inference runs on the laptop. Numbers per run are in the tables above and in MLflow. Inference choice and its costs: design 6.3 and 6.7.
+Every run logs tokens in and out as reported by the server, p50 and p95 latency over all its calls (36 answers and 36 judge calls; 200 calls for the classifier), the latency of the first, cold call, and the compute time. Money cost is 0 USD: inference runs on the laptop. Per answer at top-k 1: about 165 tokens in, 23 out, p50 1.1 s, p95 2.2 s; per classification: about 240 tokens in, 4 out, p50 0.32 s, p95 0.48 s. Numbers per run are in the tables above and in MLflow. Inference choice and its costs: design 6.3 and 6.7.
 
 | Evidence | File |
 |---|---|

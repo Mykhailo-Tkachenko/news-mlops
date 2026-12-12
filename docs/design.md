@@ -113,9 +113,9 @@ After cleaning, 191,426 rows remain. 19,712 raw rows (10.3%) have an empty descr
 
 **Trained baseline:** TF-IDF (word 1-2 grams, `min_df` 3, 100,000 features, sublinear term frequency) on headline plus description, then class-weighted logistic regression (C = 5). Chosen because it is trivial to rebuild and gives the first honest number. Measured results are in 7.2.
 
-**LLM baseline (Lab 3):** zero-shot Qwen2.5-0.5B-Instruct served by vLLM, temperature 0, `max_tokens` 128; the reply is mapped to one of the 33 labels (exact match, then the longest label contained in the reply; anything else counts as wrong and is reported as `invalid_label_rate`). Results in 7.2.
+**LLM baseline (Lab 3):** zero-shot Qwen2.5-0.5B-Instruct served by vLLM, temperature 0, `max_tokens` 128, `repetition_penalty` 1.0 set in the config (vLLM otherwise applies 1.1 from the model's own `generation_config.json`, which stopped the model from copying a label); the reply is mapped to one of the 33 labels (exact match, then the longest label contained in the reply; anything else counts as wrong and is reported as `invalid_label_rate`). Results in 7.2.
 
-**Retrieval pipeline (Lab 3):** corpus to word-window chunks (`chunk_size` 64 words, `overlap` 16) to sentence-transformers `all-MiniLM-L6-v2` embeddings (384 dimensions, normalized, CPU) to pgvector in the existing PostgreSQL (`rag.chunks`, cosine distance, exact search). Query path: question to the same embedding model to top-k chunks (`top_k` 5) to the answer prompt to the LLM. Every one of these settings lives in `configs/llm.yaml` and nowhere else. Most articles (headline + description, median 22 words) fit in one chunk, so chunk size barely matters for this corpus; top-k is the parameter that changes what the LLM sees.
+**Retrieval pipeline (Lab 3):** corpus to word-window chunks (`chunk_size` 64 words, `overlap` 16) to sentence-transformers `all-MiniLM-L6-v2` embeddings (384 dimensions, normalized, CPU) to pgvector in the existing PostgreSQL (`rag.chunks`, cosine distance, exact search). Query path: question to the same embedding model to top-k chunks (`top_k` 5) to the answer prompt (`prompts/rag_answer_v2.txt`) to the LLM. Every one of these settings lives in `configs/llm.yaml` and nowhere else. Most articles (headline + description, median 22 words) fit in one chunk, so chunk size barely matters for this corpus; top-k is the parameter that changes what the LLM sees.
 
 **Candidate:** a frozen sentence-embedding model followed by a linear classification head (Assumption; chosen only if it beats the baseline on validation macro-F1 by a meaningful margin, otherwise the baseline stays in production).
 
@@ -147,7 +147,7 @@ Excluded on purpose: `authors` (personal data, and a leak-like proxy for categor
 
 - **Evaluation set:** `eval/rag_questions.jsonl`, 36 questions about October 2016 articles, each with the relevant article id and a reference answer. The questions were drafted with an LLM (Claude) from the corpus and read and checked by me. They ask for a thing by its properties, not its name or headline: a script checks that no four-word sequence of the target headline appears in the question.
 - **Retrieval metrics:** hit rate at 1, 3, 5, 10 and MRR (rank of the relevant article among distinct retrieved articles, depth 10), computed by `src/rag_eval.py` and logged as an MLflow run (experiment `news-llm-rag`).
-- **Answer metric:** share of answers an LLM judge marks CORRECT against the reference (`prompts/judge_v1.txt`, hashed like every prompt). Also logged: the share of "I don't know" answers and of citations to an article number that was not in the context. The judge is the same 0.5B model as the answerer, which favours its own style and is weak at paraphrase; I hand-checked a sample of its verdicts (7.2). Changing the judge prompt changes its hash, so a silent judge change shows up as a new `prompt_judge_hash` in the runs table.
+- **Answer metric:** share of answers an LLM judge marks CORRECT against the reference (`prompts/judge_v1.txt`, hashed like every prompt). Also logged: the share of "I don't know" answers and of citations to an article number that was not in the context. The judge is the same 0.5B model as the answerer, which favours its own style and is weak at paraphrase. Two checks: a control in every run (the judge also grades the reference answer of another question, which must be WRONG; the share it calls CORRECT is logged as `judge_control_false_positive_rate`) and 10 verdicts checked by hand (7.2). Both showed the judge says CORRECT to everything, so a second answer metric without an LLM is logged too: `answer_reference_recall`, the share of the reference answer's content words that appear in the answer. Changing the judge prompt changes its hash, so a silent judge change shows up as a new `prompt_judge_hash` in the runs table.
 - **One parameter at a time:** `make rag-sweep` runs top-k = 1, 3, 5 with everything else fixed; the table is in 7.2 and the README.
 - **Lineage:** every LLM run logs the model id, temperature, max tokens, top-k, chunking, embedding model, the hashes of the prompt files, of the evaluation set and of `configs/llm.yaml`, the index id (a hash of data version, corpus window, chunking and embedding model), the DVC data hash and the git commit.
 - **Index and config cannot drift apart:** the evaluation refuses to run if no index with the id computed from the current config exists (`make index` first).
@@ -289,7 +289,7 @@ Python 3.12 or newer; library versions (scikit-learn, pandas, and the rest) are 
 - **Throughput budget:** 5 requests per second sustained, 10 at peak, on one replica (Assumption).
 - **Latency budget:** p95 at most 200 ms per request, dominated by vectorization and one linear layer; no GPU needed.
 - **Batch versus online:** online for new articles (a routing decision is needed at publication), batch for backfills and the monthly evaluation. Reason: online needs a single-article answer in milliseconds, while backfills are throughput-bound and run on a schedule.
-- **LLM component (Lab 3), local inference versus an API.** I run the LLM locally: vLLM 0.30.0 in Docker on the CPU of a MacBook Pro M4 (image built on the laptop from the vLLM source, `--shm-size 1g`, 2 GB KV cache), model Qwen2.5-0.5B-Instruct, about 0.5 billion parameters, unquantized (bf16 weights, about 1 GB), no GPU. Measured latency: <<p50 and p95 of the RAG answer calls at top-k 5 from 7.2>>. That is far outside the 200 ms budget of the classifier, so the LLM is not on the routing path: it answers editors' questions and serves the Lab 5 agent, where a few seconds are acceptable; the routing decision stays with the Lab 2 model. Costs on each side: an API would answer faster and better and cost money per token, send the corpus and questions to a third party, and depend on a model that can change behind the same name; local inference costs no money and keeps the data on the laptop, but needs about 7 GB of memory, a self-built image, and is slow and weak (0.5B). For coursework on a public corpus, I accept the quality and latency cost in exchange for zero money, no keys and reproducible runs.
+- **LLM component (Lab 3), local inference versus an API.** I run the LLM locally: vLLM 0.30.0 in Docker on the CPU of a MacBook Pro M4 (image built on the laptop from the vLLM source, `--shm-size 1g`, 2 GB KV cache), model Qwen2.5-0.5B-Instruct, about 0.5 billion parameters, unquantized (bf16 weights, about 1 GB), no GPU. Measured latency (my runs, 36 answer calls each, the first call cold): p50 1.1 s and p95 2.2 s for a RAG answer, p50 0.32 s and p95 0.48 s for a one-word classification. That is far outside the 200 ms budget of the classifier, so the LLM is not on the routing path: it answers editors' questions and serves the Lab 5 agent, where a few seconds are acceptable; the routing decision stays with the Lab 2 model. Costs on each side: an API would answer faster and better and cost money per token, send the corpus and questions to a third party, and depend on a model that can change behind the same name; local inference costs no money and keeps the data on the laptop, but needs about 7 GB of memory, a self-built image, and is slow and weak (0.5B). For coursework on a public corpus, I accept the quality and latency cost in exchange for zero money, no keys and reproducible runs.
 
 ### 6.4 Security
 
@@ -337,7 +337,7 @@ Estimated monthly cost of the AWS column if the system ran in the cloud. **All n
 
 If the real cost were ten times higher, the most likely wrong assumption is MWAA being always on at the smallest size; the first thing to relax would be the 1-hour freshness requirement, which allows replacing MWAA with Airflow on the existing EKS cluster and running the DAG only on schedule.
 
-**LLM component, measured (Lab 3).** Local inference on the laptop, so the money cost of every Lab 3 run is 0 USD; the resource used is CPU time of the vLLM container, logged per run as `llm_compute_s` together with tokens in and out. From my runs: <<per-request numbers from 7.2 (Lab 3): tokens in/out per answer and compute seconds per answer>>. For comparison, the same token counts on a hosted API at about 0.1 USD per million input tokens and 0.4 USD per million output tokens (a small-model price class, Assumption) would cost well under 0.01 USD per evaluation run; the LLM is not a cost driver at this volume, latency and quality are. In the cloud column, the equivalent is Amazon Bedrock (per-token billing) or a GPU instance for self-hosting, which would dominate the monthly total above if kept always on.
+**LLM component, measured (Lab 3).** Local inference on the laptop, so the money cost of every Lab 3 run is 0 USD; the resource used is CPU time of the vLLM container, logged per run as `llm_compute_s` together with tokens in and out. From my runs: a RAG answer at top-k 1 uses about 165 tokens in and 23 out and about 1.1 s of CPU time (p50); at top-k 5 about 306 tokens in; a classification uses about 240 tokens in, 4 out, 0.3 s. A full evaluation run (36 answers + 72 judge calls) takes about 2 minutes of laptop CPU. For comparison, the same token counts on a hosted API at about 0.1 USD per million input tokens and 0.4 USD per million output tokens (a small-model price class, Assumption) would cost well under 0.01 USD per evaluation run; the LLM is not a cost driver at this volume, latency and quality are. In the cloud column, the equivalent is Amazon Bedrock (per-token billing) or a GPU instance for self-hosting, which would dominate the monthly total above if kept always on.
 
 ### 6.8 Integration points
 
@@ -401,13 +401,40 @@ All numbers come from my own runs on the laptop, logged in MLflow (experiments `
 
 **LLM baseline on the Lab 2 task** (same 200 articles of the 2017 hold-out, seed 42):
 
-<<PASTE the table printed by `make llm-classify`>>
+| run | change | sample macro-F1 | sample accuracy | invalid labels | p50 s | p95 s | tokens in / out (200 calls) |
+|---|---|---|---|---|---|---|---|
+| LLM zero-shot, Qwen2.5-0.5B-Instruct, run 1 | repetition_penalty 1.1 (taken by vLLM from the model's `generation_config.json`) | 0.0405 | 0.0150 | 0.455 | 0.35 | 0.57 | 48,215 / 800 |
+| LLM zero-shot, Qwen2.5-0.5B-Instruct, run 2 | `repetition_penalty: 1.0` in `configs/llm.yaml`, sent on every call | 0.0339 | 0.0300 | 0.120 | 0.32 | 0.48 | 48,215 / 832 |
+| Lab 2 champion (TF-IDF + logistic regression), same 200 articles | none | **0.4888** | **0.6300** | 0 | - | - | - |
+
+Run 1 answered `Educational`, `ELECTIONS`, `CROSS-SECTION`: the server's repetition penalty punishes tokens already in the prompt, which is exactly where the 33 labels are, so the model could not copy a label. Setting the penalty in the config (one change) cut invalid labels from 45.5% to 12%, but the 0.5B model still picks the wrong section almost every time. **The Lab 2 classifier wins by a wide margin** (macro-F1 0.489 against 0.034 on the same sample) at a fraction of the latency, so it stays on the routing path; the LLM is not a candidate for this task at this size.
 
 **Retrieval and answers, one parameter varied (top-k), everything else as in `configs/llm.yaml`:**
 
-<<PASTE the table printed by `make rag-sweep`>>
+Answer prompt v2 (`prompts/rag_answer_v2.txt`), everything else as in `configs/llm.yaml`, 36 questions:
 
-**Judge check:** <<how many of 10 hand-checked verdicts agreed with mine>>.
+| top_k | hit@1 | hit@3 | hit@5 | hit@10 | hit@top_k | MRR | judge accuracy | judge on wrong answers | reference recall | LLM p50 s | LLM p95 s | tokens in / out (36 answers) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.722 | 0.833 | 0.889 | 0.917 | 0.722 | 0.789 | 1.000 | 1.000 | **0.373** | 1.10 | 2.17 | 5,928 / 832 |
+| 3 | 0.722 | 0.833 | 0.889 | 0.917 | 0.833 | 0.789 | 1.000 | 1.000 | 0.235 | 1.15 | 2.02 | 8,441 / 740 |
+| 5 | 0.722 | 0.833 | 0.889 | 0.917 | 0.889 | 0.789 | 1.000 | 1.000 | 0.262 | 1.12 | 2.24 | 11,012 / 895 |
+
+The same sweep with answer prompt v1 (`prompts/rag_answer_v1.txt`, different `prompt_answer_hash` in MLflow):
+
+| top_k | hit@top_k | judge accuracy | judge on wrong answers | reference recall | citation to an article not in the context | LLM p50 s | LLM p95 s | tokens in / out |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 0.722 | 1.000 | 1.000 | 0.219 | 0.889 | 0.23 | 1.86 | 5,748 / 604 |
+| 3 | 0.833 | 1.000 | 1.000 | 0.039 | 0.000 | 0.40 | 2.18 | 8,261 / 337 |
+| 5 | 0.889 | 1.000 | 1.000 | 0.056 | 0.000 | 0.25 | 2.12 | 10,832 / 325 |
+
+How to read it:
+
+- **Retrieval is good and does not depend on top-k** (hit rates are always computed to depth 10): the right article is first for 72% of the paraphrased questions, in the top 5 for 89%, MRR 0.79. What top-k changes is how many articles the LLM sees: hit@top_k rises from 0.72 to 0.89 and input tokens almost double.
+- **More context made the answers worse.** Reference recall (share of the reference answer's content words found in the answer, no LLM involved) is highest at top-k 1 (0.373) and drops at 3 and 5, although the right article is in the context more often. The 0.5B model is distracted by extra articles. With this model, top-k 1 is the setting to serve; with a larger model the trade-off should be measured again.
+- **The LLM judge does not work.** It says CORRECT for 100% of the answers, and also for 100% of deliberately wrong candidates (the reference answer of another question, the `judge on wrong answers` column). Its accuracy column therefore carries no information. I checked 10 of its verdicts by hand (prompt v1, top-k 5, `per_question.csv`): only 2 of the 10 answers were actually correct (q01, q08), so the judge agreed with me on 2 of 10. Reference recall is the answer metric I rely on; a stronger judge model (or a hand rubric) is the next step.
+- **Prompt v1 was the bug behind the worst numbers.** It said "end with the number of the article, for example [2]"; the model copied the example and answered just `[2]` (7 of 10 hand-checked answers). With top-k 1 only article [1] exists, so 89% of its citations pointed at an article the retriever never returned. Prompt v2 drops the example and puts the instruction after the articles.
+
+**Judge check:** 2 of 10 hand-checked verdicts agreed with mine (see above); the judge is not trustworthy and reference recall is the answer metric relied on.
 
 ### 7.3 Lab 4 results
 
