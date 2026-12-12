@@ -141,7 +141,18 @@ make reproduce
 
 It reads the tags of the version behind `champion`, checks out that commit in a temporary git worktree, verifies that the commit's `.dvc` file holds the registered `data_hash`, runs `dvc pull` there, trains with that commit's own `src/train.py`, logs the run with the tag `reproduces=<original run id>`, and compares validation and test macro-F1 with the registered run. **Tolerance: 0.005 absolute** on each; the exit code is 0 only if both are within it. Training is deterministic (no random initialization, lbfgs solver), so the difference seen here is 0.0000; the tolerance leaves room for a different scikit-learn or CPU.
 
-<<PASTE the final table printed by `make reproduce`, ending in REPRODUCED>>
+Output of `make reproduce` for registered version 1 (git commit `01c68004a05e91e3186e7c3ac30d48808a4bd2c4`, data hash `bcd4791916daeac3fa5dc76786dd8bd5`):
+
+```text
+| metric | registered run ece7ba72 | reproduced | difference | within 0.005 |
+|---|---|---|---|---|
+| val_macro_f1 | 0.4267 | 0.4267 | 0.0000 | yes |
+| test_macro_f1 | 0.3762 | 0.3762 | 0.0000 | yes |
+
+REPRODUCED
+```
+
+The reproduced run is logged in MLflow with the tag `reproduces=ece7ba7278fa4b2a95c4f926121984a8`.
 
 ## Maturity scorecard
 
