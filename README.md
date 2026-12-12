@@ -69,6 +69,8 @@ docker compose exec airflow-scheduler airflow backfill create --dag-id news_etl 
   --dag-run-conf '{"fault": "unknown_category"}'
 ```
 
+A rerun of an interval keeps the `conf` of the earlier run. After a broken batch, restore the month with an explicit `--dag-run-conf '{"fault": "none"}'`; without it the rerun fails the gate again (seen in my own runs). After that restore the month is `passed` again with the same counts (2757 / 2754 / 2754).
+
 **Evidence (my own runs, October 2016, two backfills of the same interval):**
 
 ```text
@@ -88,6 +90,14 @@ Run 2, the same interval again (identical numbers):
  dwh      |  2754
  features |  2754
 (3 rows)
+```
+
+The broken batch (`fault=unknown_category`, October 2016) marks the month as failed in `dwh.batch_status`:
+
+```text
+ batch_start | status | rows_dwh |               problems
+-------------+--------+----------+--------------------------------------
+ 2016-10-01  | failed |     2754 | unknown categories ['BREAKING NEWS']
 ```
 
 | Evidence | File |
