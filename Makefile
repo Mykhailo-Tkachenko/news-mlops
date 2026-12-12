@@ -2,7 +2,8 @@
 -include .env
 export
 
-.PHONY: setup lint up down pull-data verify-data train register reproduce counts
+.PHONY: setup lint up down pull-data verify-data train register reproduce counts \
+	llm-up llm-down llm-smoke index rag-eval rag-sweep llm-classify
 
 setup:
 	uv sync
@@ -45,3 +46,33 @@ counts:
 		"SELECT 'raw' AS layer, count(*) FROM raw.articles WHERE batch_start='$(MONTH)' \
 		 UNION ALL SELECT 'dwh', count(*) FROM dwh.articles WHERE batch_start='$(MONTH)' \
 		 UNION ALL SELECT 'features', count(*) FROM features.article_features WHERE batch_start='$(MONTH)';"
+
+# ---------- Lab 3: LLM baseline and retrieval (settings in configs/llm.yaml) ----------
+LLM_MODEL = $(shell uv run python -c "import yaml; print(yaml.safe_load(open('configs/llm.yaml'))['llm']['model'])" 2>/dev/null)
+
+# Start the local vLLM server with the model named in configs/llm.yaml (first start downloads it).
+llm-up:
+	VLLM_MODEL=$(LLM_MODEL) docker compose --profile llm up -d vllm
+
+llm-down:
+	docker compose --profile llm stop vllm
+
+# One request to the server: is it up and serving the configured model?
+llm-smoke:
+	curl -s http://localhost:8000/v1/models | python3 -m json.tool
+
+# Rebuild the vector index from the corpus; prints the document and chunk counts.
+index:
+	uv run python src/rag_index.py
+
+# Retrieval + answer evaluation on eval/rag_questions.jsonl, one MLflow run.
+rag-eval:
+	uv run python src/rag_eval.py
+
+# One parameter, three values: top_k = 1, 3, 5. Prints the README table.
+rag-sweep:
+	uv run python src/rag_eval.py --sweep retrieval.top_k=1,3,5
+
+# Zero-shot LLM on the Lab 2 task, next to the champion on the same 2017 sample.
+llm-classify:
+	uv run python src/llm_classify.py
