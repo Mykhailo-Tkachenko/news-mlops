@@ -182,7 +182,11 @@ make rag-sweep     # retrieval + answers for top_k = 1, 3, 5, one MLflow run eac
 
 `make index` is idempotent: it deletes and rewrites the rows of its index id (a hash of data version, corpus window, chunking and embedding model) in one transaction. Expected output:
 
-<<PASTE the output of `make index`>>
+```text
+index_id=3e6510ad3867  embedding=sentence-transformers/all-MiniLM-L6-v2  dim=384
+documents: 2754
+chunks:    2755
+```
 
 ### Evaluation set
 
