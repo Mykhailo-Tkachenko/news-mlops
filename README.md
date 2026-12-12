@@ -69,11 +69,25 @@ docker compose exec airflow-scheduler airflow backfill create --dag-id news_etl 
   --dag-run-conf '{"fault": "unknown_category"}'
 ```
 
-**Evidence (from my own runs, to be pasted before the lab-2 tag):**
+**Evidence (my own runs, October 2016, two backfills of the same interval):**
 
 ```text
-<<PASTE output of `make counts MONTH=2016-10-01` after run 1>>
-<<PASTE output of `make counts MONTH=2016-10-01` after run 2: identical numbers>>
+Run 1 (`make counts MONTH=2016-10-01`):
+
+  layer   | count 
+----------+-------
+ raw      |  2757
+ dwh      |  2754
+ features |  2754
+(3 rows)
+Run 2, the same interval again (identical numbers):
+
+  layer   | count 
+----------+-------
+ raw      |  2757
+ dwh      |  2754
+ features |  2754
+(3 rows)
 ```
 
 | Evidence | File |
