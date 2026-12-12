@@ -5,6 +5,10 @@ requires-python = ">=3.12"
 dependencies = [
     "dvc==3.67.1",
     "dvc-s3==3.3.0",
+    "mlflow==3.16.1",
+    "scikit-learn>=1.5",
+    "pandas>=2.2",
+    "pyyaml>=6",
 ]
 
 [dependency-groups]
@@ -12,3 +16,12 @@ dev = [
     "pre-commit>=4.7.0",
     "ruff>=0.17.1",
 ]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/train.py" = ["E402"]  # sys.path is extended first so the Airflow cleaning module is importable
