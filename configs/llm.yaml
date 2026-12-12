@@ -46,7 +46,7 @@ embedding:
   batch_size: 64
 
 retrieval:
-  top_k: 5
+  top_k: 1                     # best reference recall in the Lab 3 sweep (1, 3, 5) with the 0.5B model
   max_depth: 10                # how deep hit rate and MRR look, independent of top_k
 
 classification:

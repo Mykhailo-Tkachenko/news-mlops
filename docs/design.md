@@ -115,7 +115,7 @@ After cleaning, 191,426 rows remain. 19,712 raw rows (10.3%) have an empty descr
 
 **LLM baseline (Lab 3):** zero-shot Qwen2.5-0.5B-Instruct served by vLLM, temperature 0, `max_tokens` 128, `repetition_penalty` 1.0 set in the config (vLLM otherwise applies 1.1 from the model's own `generation_config.json`, which stopped the model from copying a label); the reply is mapped to one of the 33 labels (exact match, then the longest label contained in the reply; anything else counts as wrong and is reported as `invalid_label_rate`). Results in 7.2.
 
-**Retrieval pipeline (Lab 3):** corpus to word-window chunks (`chunk_size` 64 words, `overlap` 16) to sentence-transformers `all-MiniLM-L6-v2` embeddings (384 dimensions, normalized, CPU) to pgvector in the existing PostgreSQL (`rag.chunks`, cosine distance, exact search). Query path: question to the same embedding model to top-k chunks (`top_k` 5) to the answer prompt (`prompts/rag_answer_v2.txt`) to the LLM. Every one of these settings lives in `configs/llm.yaml` and nowhere else. Most articles (headline + description, median 22 words) fit in one chunk, so chunk size barely matters for this corpus; top-k is the parameter that changes what the LLM sees.
+**Retrieval pipeline (Lab 3):** corpus to word-window chunks (`chunk_size` 64 words, `overlap` 16) to sentence-transformers `all-MiniLM-L6-v2` embeddings (384 dimensions, normalized, CPU) to pgvector in the existing PostgreSQL (`rag.chunks`, cosine distance, exact search). Query path: question to the same embedding model to top-k chunks (`top_k` 1, chosen by the sweep in 7.2) to the answer prompt (`prompts/rag_answer_v2.txt`) to the LLM. Every one of these settings lives in `configs/llm.yaml` and nowhere else. Most articles (headline + description, median 22 words) fit in one chunk, so chunk size barely matters for this corpus; top-k is the parameter that changes what the LLM sees.
 
 **Candidate:** a frozen sentence-embedding model followed by a linear classification head (Assumption; chosen only if it beats the baseline on validation macro-F1 by a meaningful margin, otherwise the baseline stays in production).
 
@@ -231,8 +231,8 @@ flowchart LR
   end
   CFG[/"configs/llm.yaml<br/>chunk size, overlap,<br/>embedding model, top-k,<br/>LLM URL and model"/]
   subgraph QRY["Query path: src/rag_eval.py (Lab 4: the RAG service)"]
-    Q["Question<br/>eval/rag_questions.jsonl<br/>(later: an editor, the agent)"] --> R["Retrieve top-k<br/>k = 5"]
-    R --> L["LLM: vLLM 0.30.0, CPU in Docker<br/>Qwen2.5-0.5B-Instruct<br/>prompts/rag_answer_v1.txt"]
+    Q["Question<br/>eval/rag_questions.jsonl<br/>(later: an editor, the agent)"] --> R["Retrieve top-k<br/>k = 1 (sweep: 1, 3, 5)"]
+    R --> L["LLM: vLLM 0.30.0, CPU in Docker<br/>Qwen2.5-0.5B-Instruct<br/>prompts/rag_answer_v2.txt"]
     L --> A["Answer with article number<br/>MLflow run: tokens, p50, p95"]
   end
   IX -->|"nearest chunks"| R
