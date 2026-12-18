@@ -1,0 +1,7 @@
+# Drift job image.
+evidently==0.7.23
+mlflow-skinny==3.16.1
+scikit-learn==1.10.0
+pandas==3.1.2
+pyarrow==25.0.1
+prometheus-client>=0.21
