@@ -499,7 +499,7 @@ How to read it:
 
 Evidence files are in `docs/evidence/` and `docs/img/`, produced by the scripts named next to them.
 
-**Cluster (`kubectl get pods,svc`):** <<paste from README>>
+**Cluster:** seven pods ready (alertmanager, grafana, llm-service, ml-service, mlflow, prometheus, pushgateway) plus the CronJob `drift-job`; `kubectl get pods,svc` is in the README.
 
 **Performance benchmarks of the deployed services** (laptop, Minikube 6 GB, requests through `kubectl port-forward`):
 
@@ -514,7 +514,7 @@ Evidence files are in `docs/evidence/` and `docs/img/`, produced by the scripts 
 
 **Drift:** window 1 (unchanged rows) and window 2 (summary removed in 40% of rows), both scored by the scheduled job, the description-length score crossing 0.2 and the alert received in Telegram (`docs/evidence/drift.txt`, `docs/img/grafana-two-windows.png`, `docs/img/telegram-alert.png`).
 
-**Bring-up:** `make lab4-up` from a clean clone took <<seconds>>.
+**Bring-up:** `make lab4-up` took 376 s with a warm cluster and image cache; about 17 minutes from scratch. The three slowest steps: building the images (about 6 minutes, the LLM image with torch most of it; cached layers make a rebuild take seconds), training and registering the model (about 4 minutes, of which 2.5 minutes is uploading the logged model through the port-forward), and pulling the 950 MB MLflow image (3 minutes, once). Image builds and the MLflow pull could run in parallel with the Minikube start.
 
 ### 7.4 Milestones
 

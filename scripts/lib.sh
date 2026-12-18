@@ -23,7 +23,7 @@ forward() {
 cleanup() {
   for p in "${PF_PIDS[@]:-}"; do
     [ -n "$p" ] || continue
-    pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true
+    pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
   done
 }
 trap cleanup EXIT

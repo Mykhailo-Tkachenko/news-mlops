@@ -256,9 +256,36 @@ Both services run on Minikube with a health contract, load their model from the 
 make lab4-up
 ```
 
-`scripts/lab4_up.sh`, from a clean clone: starts Minikube (`--driver=docker --container-runtime=docker --memory=6144 --cpus=4`, Kubernetes 1.30.0; the Docker runtime lets the images be built straight into the node); starts PostgreSQL with pgvector, MinIO and vLLM on the host (docker compose); pulls the DVC data and verifies it; builds the three images inside Minikube with **tag = commit**; deploys MLflow; trains and registers the model in the cluster's registry with alias `champion` and logs its reference window; rebuilds the vector index; creates ConfigMaps and Secrets from `configs/llm.yaml`, `prompts/` and `.env`; deploys everything else; and sends a smoke request to `/predict`. It took <<seconds>> on my laptop (first run, including image builds and training).
+`scripts/lab4_up.sh`, from a clean clone: starts Minikube (`--driver=docker --container-runtime=docker --memory=6144 --cpus=4`, Kubernetes 1.30.0; the Docker runtime lets the images be built straight into the node); starts PostgreSQL with pgvector, MinIO and vLLM on the host (docker compose); pulls the DVC data and verifies it; builds the three images inside Minikube with **tag = commit**; deploys MLflow; trains and registers the model in the cluster's registry with alias `champion` and logs its reference window; rebuilds the vector index; creates ConfigMaps and Secrets from `configs/llm.yaml`, `prompts/` and `.env`; deploys everything else; and sends a smoke request to `/predict`. Timing on my laptop: the last run took **376 s** with the cluster and image layers already there (training and registering the model 193 s, deploying and waiting for every pod 132 s). From scratch it is about 17 minutes: Minikube start 2 to 6 minutes (downloads the node image the first time), image builds about 6 minutes, pulling the MLflow image 3 minutes, training and registering 4 minutes, the rest 2 minutes.
 
-<<PASTE `kubectl -n news-mlops get pods,svc` with everything ready>>
+```text
+$ kubectl -n news-mlops get pods,svc        (end of make lab4-up)
+NAME                                READY   STATUS    RESTARTS   AGE
+pod/alertmanager-79658cbbbd-74xmk   1/1     Running   0          2m10s
+pod/grafana-78847bfb85-fnzww        1/1     Running   0          2m10s
+pod/llm-service-6488478c8-8g77v     1/1     Running   0          2m10s
+pod/ml-service-5f47b565cd-wz95p     1/1     Running   0          2m10s
+pod/mlflow-777b4b47b5-cwnsc         1/1     Running   0          6m9s
+pod/prometheus-54548764b-zd48n      1/1     Running   0          2m10s
+pod/pushgateway-845fb58698-lvcxx    1/1     Running   0          2m10s
+
+NAME                   TYPE        CLUSTER-IP       EXTERNAL-IP   PORT(S)    AGE
+service/alertmanager   ClusterIP   10.102.139.238   <none>        9093/TCP   2m10s
+service/grafana        ClusterIP   10.104.231.148   <none>        3000/TCP   2m10s
+service/llm-service    ClusterIP   10.108.187.198   <none>        8000/TCP   2m10s
+service/ml-service     ClusterIP   10.109.35.219    <none>        8000/TCP   2m10s
+service/mlflow         ClusterIP   10.109.80.224    <none>        5000/TCP   26m
+service/prometheus     ClusterIP   10.98.248.12     <none>        9090/TCP   2m10s
+service/pushgateway    ClusterIP   10.110.197.133   <none>        9091/TCP   2m10s
+```
+
+Smoke request of the same run (model version 1, loaded from the in-cluster registry by alias):
+
+```text
+{"request_id":"35a5d9e15c7b4e89b119a9b44acf9e7a","category":"POLITICS","confidence":0.6409,"model_name":"news-category-classifier","model_version":"1"}
+```
+
+The drift job is a CronJob (`kubectl -n news-mlops get cronjob drift-job`); its pods exist only while it runs.
 
 ### What runs where
 

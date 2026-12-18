@@ -68,5 +68,5 @@ forward ml-service 8180 8000
 curl -sf -X POST localhost:8180/predict -H 'content-type: application/json' \
   -d '{"headline":"Senate passes the budget after a late-night vote","short_description":"The bill now goes to the president."}'
 echo
-k get pods,svc
+k get pods,svc,cronjob
 echo "lab4-up finished in $(( $(date +%s) - START )) seconds"
