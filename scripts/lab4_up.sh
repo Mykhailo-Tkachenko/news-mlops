@@ -43,6 +43,7 @@ t
 log "6/9 A registered model with alias champion, and its reference window"
 forward mlflow 5002 5000
 export MLFLOW_TRACKING_URI=http://localhost:5002 MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false
+curl -sf localhost:5002/health >/dev/null || { echo "MLflow not reachable through port-forward"; exit 1; }
 if uv run python -c "from mlflow import MlflowClient as C; C().get_model_version_by_alias('news-category-classifier','champion')" 2>/dev/null; then
   echo "champion already registered in the cluster registry"
 else
