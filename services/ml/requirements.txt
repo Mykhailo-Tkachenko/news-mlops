@@ -1,0 +1,8 @@
+# ML service image. Versions match uv.lock where the package is in it.
+fastapi==0.168.0
+uvicorn==0.56.0
+mlflow-skinny==3.16.1
+scikit-learn==1.10.0
+pandas==3.1.2
+prometheus-client>=0.21
+skops==0.16.0      # MLflow 3 saves scikit-learn models in the skops format

@@ -1,0 +1,12 @@
+# Keep the build context small: data, environments and run outputs stay out of images.
+.git
+.venv
+**/__pycache__
+.ruff_cache
+mlruns
+mlartifacts
+data/raw/*.json
+data/interim
+data/processed
+*.csv
+docs/img

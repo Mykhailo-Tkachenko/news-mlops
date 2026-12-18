@@ -187,6 +187,12 @@ def main() -> int:
                 client.set_model_version_tag(MODEL_NAME, version.version, key, str(value))
             results["model"]["registered_version"] = version.version
             if args.promote:
+                # The version that served until now stays reachable as `previous` (rollback target).
+                try:
+                    old = client.get_model_version_by_alias(MODEL_NAME, "champion")
+                    client.set_registered_model_alias(MODEL_NAME, "previous", old.version)
+                except Exception:  # first registration: no champion yet
+                    pass
                 client.set_registered_model_alias(MODEL_NAME, "champion", version.version)
                 results["model"]["alias"] = "champion"
 
