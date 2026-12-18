@@ -6,7 +6,10 @@ START=$(date +%s)
 t() { echo "   [$(( $(date +%s) - START ))s]"; }
 
 log "1/9 Minikube"
-minikube status >/dev/null 2>&1 || minikube start --driver=docker --memory=6144 --cpus=4 --kubernetes-version=v1.30.0
+if minikube status >/dev/null 2>&1 && [ "$(minikube ssh -- docker info --format "{{.Name}}" 2>/dev/null | tr -d '\r')" = "" ]; then
+  echo "the running cluster does not use the Docker runtime (images are built into it): run minikube delete, then make lab4-up"; exit 1
+fi
+minikube status >/dev/null 2>&1 || minikube start --driver=docker --container-runtime=docker --memory=6144 --cpus=4 --kubernetes-version=v1.30.0
 t
 
 log "2/9 Host services: PostgreSQL with pgvector, MinIO (DVC remote), vLLM if its image exists"

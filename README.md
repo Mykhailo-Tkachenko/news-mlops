@@ -256,7 +256,7 @@ Both services run on Minikube with a health contract, load their model from the 
 make lab4-up
 ```
 
-`scripts/lab4_up.sh`, from a clean clone: starts Minikube (`--memory=6144 --cpus=4`, Kubernetes 1.30.0); starts PostgreSQL with pgvector, MinIO and vLLM on the host (docker compose); pulls the DVC data and verifies it; builds the three images inside Minikube with **tag = commit**; deploys MLflow; trains and registers the model in the cluster's registry with alias `champion` and logs its reference window; rebuilds the vector index; creates ConfigMaps and Secrets from `configs/llm.yaml`, `prompts/` and `.env`; deploys everything else; and sends a smoke request to `/predict`. It took <<seconds>> on my laptop (first run, including image builds and training).
+`scripts/lab4_up.sh`, from a clean clone: starts Minikube (`--driver=docker --container-runtime=docker --memory=6144 --cpus=4`, Kubernetes 1.30.0; the Docker runtime lets the images be built straight into the node); starts PostgreSQL with pgvector, MinIO and vLLM on the host (docker compose); pulls the DVC data and verifies it; builds the three images inside Minikube with **tag = commit**; deploys MLflow; trains and registers the model in the cluster's registry with alias `champion` and logs its reference window; rebuilds the vector index; creates ConfigMaps and Secrets from `configs/llm.yaml`, `prompts/` and `.env`; deploys everything else; and sends a smoke request to `/predict`. It took <<seconds>> on my laptop (first run, including image builds and training).
 
 <<PASTE `kubectl -n news-mlops get pods,svc` with everything ready>>
 
