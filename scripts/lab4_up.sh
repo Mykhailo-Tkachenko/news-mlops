@@ -6,8 +6,11 @@ START=$(date +%s)
 t() { echo "   [$(( $(date +%s) - START ))s]"; }
 
 log "1/9 Minikube"
-if minikube status >/dev/null 2>&1 && [ "$(minikube ssh -- docker info --format "{{.Name}}" 2>/dev/null | tr -d '\r')" = "" ]; then
-  echo "the running cluster does not use the Docker runtime (images are built into it): run minikube delete, then make lab4-up"; exit 1
+if minikube status >/dev/null 2>&1; then
+  runtime=$($KUBECTL get nodes -o jsonpath='{.items[0].status.nodeInfo.containerRuntimeVersion}')
+  case "$runtime" in docker://*) ;; *)
+    echo "the running cluster uses $runtime, not Docker (images are built into the node): run minikube delete, then make lab4-up"; exit 1;;
+  esac
 fi
 minikube status >/dev/null 2>&1 || minikube start --driver=docker --container-runtime=docker --memory=6144 --cpus=4 --kubernetes-version=v1.30.0
 t
