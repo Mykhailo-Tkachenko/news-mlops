@@ -1,0 +1,55 @@
+# LLM service: thin RAG container; the LLM (vLLM) runs outside the cluster.
+# ConfigMap llm-files (configs/llm.yaml + prompts/) and Secret llm-secrets are created by
+# scripts/k8s_config.sh from the repository files and .env, so there is one copy of each setting.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: llm-env, namespace: news-mlops}
+data:
+  LLM_BASE_URL: http://host.minikube.internal:8000/v1   # vLLM on the laptop (docker compose)
+  POSTGRES_HOST: host.minikube.internal                 # pgvector index, compose PostgreSQL
+  POSTGRES_PORT: "5433"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: llm-service, namespace: news-mlops, labels: {app: llm-service}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: llm-service}}
+  template:
+    metadata: {labels: {app: llm-service}}
+    spec:
+      containers:
+        - name: llm-service
+          image: news-llm-service:__TAG__
+          imagePullPolicy: Never
+          ports: [{containerPort: 8000}]
+          envFrom:
+            - configMapRef: {name: llm-env}
+            - secretRef: {name: llm-secrets}      # POSTGRES_USER, POSTGRES_PASSWORD, LLM_API_KEY
+          readinessProbe:
+            httpGet: {path: /health/ready, port: 8000}
+            periodSeconds: 10
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /health/live, port: 8000}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          volumeMounts:
+            - {name: llm-files, mountPath: /app/configs/llm.yaml, subPath: llm.yaml}
+            - {name: prompt-files, mountPath: /app/prompts}
+          resources:
+            requests: {memory: 512Mi, cpu: 100m}
+            limits: {memory: 1536Mi}
+      volumes:
+        - {name: llm-files, configMap: {name: llm-files}}
+        - {name: prompt-files, configMap: {name: llm-prompts}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-service
+  namespace: news-mlops
+  labels: {app: llm-service}
+spec:
+  selector: {app: llm-service}
+  ports: [{name: http, port: 8000, targetPort: 8000}]

@@ -39,4 +39,6 @@ select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/train.py" = ["E402"]
-"src/llm_common.py" = ["E402"]  # sys.path is extended first so the Airflow cleaning module is importable
+"src/llm_common.py" = ["E402"]
+"src/monitoring_data.py" = ["E402"]
+"scripts/replay.py" = ["E402"]  # sys.path is extended first so the Airflow cleaning module is importable

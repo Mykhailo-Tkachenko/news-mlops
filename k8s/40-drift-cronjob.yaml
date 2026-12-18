@@ -1,0 +1,29 @@
+# Drift job: every 5 minutes, the last 5 minutes of served requests against the reference window.
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: drift-job, namespace: news-mlops}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: drift-job
+              image: news-drift-job:__TAG__
+              imagePullPolicy: Never
+              envFrom: [{configMapRef: {name: ml-config}}]
+              env:
+                - {name: WINDOW_MINUTES, value: "5"}
+                - {name: MIN_ROWS, value: "50"}
+                - {name: PUSHGATEWAY_URL, value: "pushgateway.news-mlops.svc.cluster.local:9091"}
+              volumeMounts: [{name: request-log, mountPath: /logs}]
+              resources:
+                requests: {memory: 256Mi, cpu: 100m}
+                limits: {memory: 1Gi}
+          volumes: [{name: request-log, persistentVolumeClaim: {claimName: request-log}}]

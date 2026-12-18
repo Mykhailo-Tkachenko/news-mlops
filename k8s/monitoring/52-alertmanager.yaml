@@ -1,0 +1,28 @@
+# Alertmanager: routes alerts to a human. Its config (Telegram bot token and chat id from .env)
+# is the Secret alertmanager-config, written by scripts/k8s_config.sh.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: alertmanager, namespace: news-mlops, labels: {app: alertmanager}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: alertmanager}}
+  template:
+    metadata: {labels: {app: alertmanager}}
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.28.1
+          args: [--config.file=/etc/alertmanager/alertmanager.yml]
+          ports: [{containerPort: 9093}]
+          readinessProbe: {httpGet: {path: /-/ready, port: 9093}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /-/healthy, port: 9093}, periodSeconds: 20}
+          volumeMounts: [{name: config, mountPath: /etc/alertmanager}]
+          resources: {requests: {memory: 32Mi, cpu: 20m}, limits: {memory: 128Mi}}
+      volumes: [{name: config, secret: {secretName: alertmanager-config}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: alertmanager, namespace: news-mlops}
+spec:
+  selector: {app: alertmanager}
+  ports: [{port: 9093, targetPort: 9093}]

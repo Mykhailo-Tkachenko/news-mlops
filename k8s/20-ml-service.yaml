@@ -1,0 +1,58 @@
+# ML service: the Lab 2 classifier, loaded from the registry by name and alias.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ml-config, namespace: news-mlops}
+data:
+  MLFLOW_TRACKING_URI: http://mlflow.news-mlops.svc.cluster.local:5000
+  MODEL_NAME: news-category-classifier
+  MODEL_ALIAS: champion              # promotion = moving this alias in the registry, then a restart
+  REQUEST_LOG_DIR: /logs
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: request-log, namespace: news-mlops}
+spec:
+  accessModes: [ReadWriteOnce]       # single-node Minikube: the service and the drift job share it
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ml-service, namespace: news-mlops, labels: {app: ml-service}}
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}   # the old pod serves until the new one is ready
+  selector: {matchLabels: {app: ml-service}}
+  template:
+    metadata: {labels: {app: ml-service}}
+    spec:
+      containers:
+        - name: ml-service
+          image: news-ml-service:__TAG__
+          imagePullPolicy: Never            # built inside Minikube by scripts/build_images.sh
+          ports: [{containerPort: 8000}]
+          envFrom: [{configMapRef: {name: ml-config}}]
+          readinessProbe:                   # 503 until the model is loaded: no traffic before that
+            httpGet: {path: /health/ready, port: 8000}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:                    # only "is the process alive"; a missing model is not a crash
+            httpGet: {path: /health/live, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          volumeMounts: [{name: request-log, mountPath: /logs}]
+          resources:
+            requests: {memory: 384Mi, cpu: 100m}
+            limits: {memory: 1Gi}
+      volumes: [{name: request-log, persistentVolumeClaim: {claimName: request-log}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-service
+  namespace: news-mlops
+  labels: {app: ml-service}
+spec:
+  selector: {app: ml-service}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
