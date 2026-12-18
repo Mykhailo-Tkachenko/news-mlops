@@ -13,7 +13,7 @@ log "2/9 Host services: PostgreSQL with pgvector, MinIO (DVC remote), vLLM if it
 docker compose up -d postgres minio minio-init
 if docker image inspect vllm-cpu:0.30.0 >/dev/null 2>&1; then
   VLLM_MODEL=$(uv run python -c "import yaml; print(yaml.safe_load(open('configs/llm.yaml'))['llm']['model'])") \
-    docker compose --profile llm up -d vllm
+    docker compose --profile llm up -d --force-recreate vllm
 else
   echo "vllm-cpu:0.30.0 not built (README, Lab 3): the LLM service will stay not ready"
 fi
