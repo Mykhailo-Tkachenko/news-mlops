@@ -3,7 +3,8 @@
 export
 
 .PHONY: setup lint up down pull-data verify-data train register reproduce counts \
-	llm-up llm-down llm-smoke index rag-eval rag-sweep llm-classify
+	llm-up llm-down llm-smoke index rag-eval rag-sweep llm-classify \
+	lab4-up k8s-images k8s-deploy k8s-forward readiness-demo promote-demo drift-demo k8s-pods k8s-down
 
 setup:
 	uv sync
@@ -76,3 +77,34 @@ rag-sweep:
 # Zero-shot LLM on the Lab 2 task, next to the champion on the same 2017 sample.
 llm-classify:
 	uv run python src/llm_classify.py
+
+# ---------- Lab 4: Minikube, monitoring and drift (scripts/ has the details) ----------
+# Everything from a clean clone: cluster, images, registry + model, services, monitoring, smoke request.
+lab4-up:
+	scripts/lab4_up.sh
+
+# Build the three images inside Minikube, tag = the current commit.
+k8s-images:
+	scripts/build_images.sh
+
+# Re-apply ConfigMaps/Secrets and every manifest with the current tag.
+k8s-deploy:
+	scripts/k8s_config.sh && scripts/deploy.sh
+
+# Port-forwards: ML 8180, LLM 8181, MLflow 5002, Grafana 3000, Prometheus 9090, Alertmanager 9093.
+k8s-forward:
+	scripts/forward.sh
+
+# Evidence: missing model -> not ready; promotion by alias; two drift windows and the alert.
+readiness-demo:
+	scripts/readiness_demo.sh
+promote-demo:
+	scripts/promote_demo.sh
+drift-demo:
+	scripts/drift_demo.sh
+
+k8s-pods:
+	kubectl -n news-mlops get pods,svc,cronjob
+
+k8s-down:
+	minikube stop
