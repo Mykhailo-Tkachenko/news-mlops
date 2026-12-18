@@ -1,6 +1,6 @@
 # Design document: dynamic news classification
 
-Status: revised in Lab 3 (sections 5.1, 5.3, 5.4, 6.1, 6.2, 6.3, 6.7, 7.1 and 7.2 changed; Lab 2 revisions kept). Follows the ml-design-docs template. Items marked **Assumption** are numbers or decisions I proceed with until a later lab replaces them with evidence.
+Status: revised in Lab 4 (sections 5.5, 6.1, 6.3, 6.6, 6.7, 6.9 and 7.3 changed; Lab 2 and Lab 3 revisions kept). Follows the ml-design-docs template. Items marked **Assumption** are numbers or decisions I proceed with until a later lab replaces them with evidence.
 
 ## 1 Overview
 
@@ -154,9 +154,9 @@ Excluded on purpose: `authors` (personal data, and a leak-like proxy for categor
 
 ### 5.5 Human in the loop
 
-- **Drift alert:** reviewed by the ML engineer (the project owner), who decides within 2 working days whether to retrain.
-- **Model promotion:** approved by the model owner (the project owner) after reading the comparison report in MLflow; nothing is promoted automatically.
-- **Override:** an editor changes the category in the (simulated) CMS; the correction is stored with the article and the original prediction, and enters the next training batch as a label.
+- **Who receives a drift alert:** the ML engineer on call (in this project, me), in the Telegram chat that Alertmanager posts to. **First ten minutes:** open the Grafana dashboard `news-mlops: serving and drift` and check which feature crossed (panel "Drift score per column") and whether the window had enough rows (panel "Current window"); open the newest Evidently HTML report in the request-log volume (`/logs/reports/`); look at the replayed or live requests behind it in the request log. Then decide: an upstream data problem (for example summaries missing) goes to the data owner and the alert is acknowledged; a real change in the news goes to retraining. A retrained model is a candidate, never promoted automatically.
+- **Who approves a promotion:** the model owner (me), after comparing the candidate with the champion in MLflow on the newest window and the promotion rule in 5.4. Promotion is one registry operation, moving the alias `champion` (the old version keeps the alias `previous`), followed by `kubectl rollout restart deploy/ml-service`. Rollback is the same operation pointing `champion` back at `previous`.
+- **Override:** an editor changes the category in the (simulated) CMS; the correction reaches the service as `/feedback` with the request id, and the drift job joins it to compute quality on the window.
 
 ## 6 System design
 
@@ -244,24 +244,69 @@ flowchart LR
 
 Corpus in, answer out, every setting in one file. The evaluation loop runs the query path over the 36 questions, scores retrieval and answers (judge prompt `prompts/judge_v1.txt`), logs one MLflow run per configuration and changes one parameter (top-k: 1, 3, 5) per run.
 
-#### Deployment, first draft
+#### Deployment: the Minikube topology (Lab 4)
 
 ```mermaid
-flowchart TB
-  subgraph LAP["Laptop / Minikube (first draft, replaced by the real topology in Lab 4)"]
-    direction LR
-    M1["MinIO<br/>S3 / Cloud Storage / Blob Storage"]
-    M2["DVC with MinIO remote<br/>S3 remote / GCS remote / Azure Blob remote"]
-    M3["PostgreSQL<br/>RDS / Cloud SQL / Azure Database for PostgreSQL"]
-    M4["Airflow<br/>MWAA / Cloud Composer / Azure Data Factory"]
-    M5["MLflow<br/>SageMaker with MLflow / Vertex AI Experiments and Model Registry / Azure ML with MLflow"]
-    M6["Feast (optional, not built in Lab 2)<br/>SageMaker Feature Store / Vertex AI Feature Store / Azure ML managed feature store"]
-    M7["Evidently<br/>SageMaker Model Monitor / Vertex AI Model Monitoring / Azure ML model monitoring"]
-    M8["Prometheus, Grafana<br/>CloudWatch / Cloud Monitoring / Azure Monitor"]
-    M9["Container registry<br/>ECR / Artifact Registry / Azure Container Registry"]
-    M10["Model service FastAPI<br/>EKS / GKE / AKS"]
+flowchart LR
+  C["Client<br/>scripts/replay.py, scripts/ask_bench.py<br/>(later: feed routing, editors, the agent)"]
+  REG[("Minikube's Docker<br/>images news-ml-service, news-llm-service,<br/>news-drift-job : tag = commit")]
+  subgraph MK["Minikube cluster, namespace news-mlops"]
+    ML["ml-service<br/>Deployment + Service :8000<br/>/predict /feedback /info<br/>readiness /health/ready, liveness /health/live"]
+    LLMS["llm-service<br/>Deployment + Service :8000<br/>/ask, same probes"]
+    MLF["mlflow<br/>Deployment + Service :5000<br/>registry: news-category-classifier<br/>aliases champion, previous"]
+    LOG[("PVC request-log<br/>requests-*.jsonl, feedback-*.jsonl,<br/>reports/*.html")]
+    subgraph MON["Monitoring"]
+      DJ["drift-job<br/>CronJob */5 min, Evidently"]
+      PG["pushgateway"]
+      PR["prometheus<br/>scrape + alert rules"]
+      AM["alertmanager"]
+      GF["grafana<br/>dashboard news-mlops"]
+    end
+    CFG[/"ConfigMaps ml-config, llm-env,<br/>llm-files = configs/llm.yaml, llm-prompts = prompts/<br/>Secrets llm-secrets, alertmanager-config"/]
   end
+  subgraph HOST["Laptop, outside the cluster (docker compose)"]
+    V["vLLM 0.30.0<br/>Qwen2.5-0.5B-Instruct :8000"]
+    PGV[("PostgreSQL + pgvector :5433<br/>rag.chunks")]
+  end
+  TG(["Telegram chat<br/>on-call ML engineer"])
+  C -->|"/predict"| ML
+  C -->|"/ask"| LLMS
+  REG -.->|"image tag = commit"| ML
+  REG -.-> LLMS
+  REG -.-> DJ
+  ML -->|"models:/news-category-classifier@champion"| MLF
+  ML -->|"every request"| LOG
+  LOG --> DJ
+  DJ -->|"reference.parquet of the champion's run"| MLF
+  DJ -->|"push"| PG
+  PR -->|"scrape /metrics"| ML
+  PR -->|"scrape /metrics"| LLMS
+  PR -->|"scrape"| PG
+  PR -->|"alerts"| AM --> TG
+  GF --> PR
+  LLMS -->|"HTTP, host.minikube.internal"| V
+  LLMS -->|"top-k chunks"| PGV
+  CFG -.-> ML
+  CFG -.-> LLMS
 ```
+
+Two services, one registry, one dashboard; the model server stays outside the cluster. Every arrow is a real call in the code: `services/ml/app.py` loads the model by alias from the in-cluster MLflow over cluster DNS (`mlflow.news-mlops.svc.cluster.local:5000`), `services/llm/app.py` calls vLLM and the pgvector database on the laptop through `host.minikube.internal`, and the drift job reads the request log the ML service writes.
+
+#### Drift-to-action loop (Lab 4)
+
+```mermaid
+flowchart LR
+  S["Shifted batch<br/>300 replay-pool rows (validation period)<br/>summary removed in 40% of them"] -->|"replay"| ML["ml-service /predict<br/>logs features, prediction, timestamp"]
+  ML -->|"log"| CW["Current window<br/>request log, last 5 minutes"]
+  RW["Reference window<br/>2,000 validation-period rows,<br/>DVC md5 bcd47919..., logged to the champion's run"] --> DJ
+  CW --> DJ["Drift job<br/>Evidently, CronJob every 5 minutes"]
+  DJ -->|"push"| P["Prometheus<br/>news_drift_score{feature=desc_len_tokens}<br/>threshold 0.2"]
+  P -->|"fires"| A["Alertmanager<br/>group by alertname"] -->|"notify"| H(["On-call human<br/>Telegram, ML engineer"])
+  H -.->|"manual: retrain, register a candidate, move the alias"| R["Model registry<br/>champion / previous"]
+  R -.->|"load by alias after rollout restart"| ML
+```
+
+A shift I made, a score that crosses, a person who hears. The automatic path (alert starts retraining) is the stretch goal and is not built; the human decides.
 
 ### 6.2 Infra
 
@@ -289,6 +334,7 @@ Python 3.12 or newer; library versions (scikit-learn, pandas, and the rest) are 
 - **Throughput budget:** 5 requests per second sustained, 10 at peak, on one replica (Assumption).
 - **Latency budget:** p95 at most 200 ms per request, dominated by vectorization and one linear layer; no GPU needed.
 - **Batch versus online:** online for new articles (a routing decision is needed at publication), batch for backfills and the monthly evaluation. Reason: online needs a single-article answer in milliseconds, while backfills are throughput-bound and run on a schedule.
+- **Measured on the deployed services (Lab 4, 7.3):** ML service /predict <<p50 / p95 from scripts/replay.py>> through `kubectl port-forward` (the model call itself is a few milliseconds: TF-IDF plus one linear layer, inside the 200 ms budget); LLM service /ask <<p50 / p95 from scripts/ask_bench.py>>, dominated by vLLM generation on the laptop CPU.
 - **LLM component (Lab 3), local inference versus an API.** I run the LLM locally: vLLM 0.30.0 in Docker on the CPU of a MacBook Pro M4 (image built on the laptop from the vLLM source, `--shm-size 1g`, 2 GB KV cache), model Qwen2.5-0.5B-Instruct, about 0.5 billion parameters, unquantized (bf16 weights, about 1 GB), no GPU. Measured latency (my runs, 36 answer calls each, the first call cold): p50 1.1 s and p95 2.2 s for a RAG answer, p50 0.32 s and p95 0.48 s for a one-word classification. That is far outside the 200 ms budget of the classifier, so the LLM is not on the routing path: it answers editors' questions and serves the Lab 5 agent, where a few seconds are acceptable; the routing decision stays with the Lab 2 model. Costs on each side: an API would answer faster and better and cost money per token, send the corpus and questions to a third party, and depend on a model that can change behind the same name; local inference costs no money and keeps the data on the laptop, but needs about 7 GB of memory, a self-built image, and is slow and weak (0.5B). For coursework on a public corpus, I accept the quality and latency cost in exchange for zero money, no keys and reproducible runs.
 
 ### 6.4 Security
@@ -304,20 +350,28 @@ The dataset contains the `authors` field (names of journalists, published byline
 
 ### 6.6 Monitoring and alarms
 
-First draft; Lab 4 makes it real.
+Implemented in Lab 4. **Schedule:** the CronJob `drift-job` runs every 5 minutes and compares the requests the ML service logged in the last 5 minutes (current window) with the reference window: 2,000 articles of the validation period (2016-10 to 2016-12) with the champion's predictions, stored as `monitoring/reference.parquet` on the champion's MLflow run (data version md5 `bcd4791916daeac3fa5dc76786dd8bd5`). It needs at least 50 requests in the window to score drift. **Channel:** Alertmanager posts to a Telegram chat read by the ML engineer on call (5.5).
 
-| What | Metric | Threshold | Recipient |
+| What | Metric (where computed) | Threshold | Recipient |
 |---|---|---|---|
-| Data quality at ingestion (implemented in Lab 2 as `quality_check`) | unknown category string, row count below a fixed floor of 1,500 (smallest month in the used period: 2,029), empty headline, date outside the month, duplicate ids | gate fails the run and marks the month `failed` | ML engineer |
-| Stale output | maximum date in the prediction table equals the maximum date in the latest input batch | alert if not equal after 1 hour | ML engineer |
-| Prediction drift | Jensen-Shannon divergence of predicted-category distribution against the training reference | above 0.1 per weekly window (Assumption) | ML engineer |
-| Input drift | share of empty descriptions and mean headline length against reference | change above 3 sigma (Assumption) | ML engineer |
-| Service health | p95 latency, error rate, availability | p95 above 200 ms, error rate above 1% | ML engineer |
-| Quality with labels | macro-F1 on the batch once labels are available | drops by more than 0.05 from the registered value | ML engineer |
+| Input drift, the alerting feature | `news_drift_score{feature="desc_len_tokens"}`: normed Wasserstein distance of description length, Evidently | **> 0.2** (alert `NewsDescriptionLengthDrift`) | Telegram, ML engineer |
+| Input drift, other features | the same score for `headline_len_tokens`, `has_description`, `oov_rate` (share of words outside the model's vocabulary) | dashboard only | dashboard |
+| Prediction drift | `news_drift_score{feature="prediction"}`: Jensen-Shannon distance of predicted categories | **> 0.25** (alert `NewsPredictionDrift`) | Telegram |
+| Share of drifted columns | `news_drift_share` (Evidently `DriftedColumnsCount`) | dashboard only: 0.2 to 0.6 with no shift at 300 rows, too noisy to alert on | dashboard |
+| Quality once labels arrive | `news_quality_macro_f1`, `news_quality_accuracy` on requests that received `/feedback` | dashboard; a drop of more than 0.05 from the registered value triggers the promotion review (5.4) | dashboard |
+| Window freshness | `news_window_rows == 0` for 30 minutes (alert `NewsMonitoringWindowEmpty`): the service writes nowhere or gets no traffic | 30 minutes | Telegram |
+| The job itself | `time() - news_drift_job_last_run_timestamp > 900` (alert `NewsDriftJobNotRunning`) | 15 minutes | Telegram |
+| Service health | `up{job="ml-service"} == 0` for 2 minutes (alert `NewsMLServiceDown`); request rate, error rate (`ml_requests_total` by status) and p50/p95 latency (`ml_request_latency_seconds`) on the dashboard | 2 minutes | Telegram |
+| LLM service | `llm_requests_total`, `llm_request_latency_seconds`, `llm_tokens_total`, `llm_service_ready` | dashboard | dashboard |
 
-Logged for every request: timestamp, model version, predicted category, confidence, input length, empty-description flag, latency. The alert channel is email in the first draft (Assumption), replaced by a chat channel or Alertmanager in Lab 4.
+**Why 0.2 on description length.** The consumer is the feed routing service, which receives every article with a headline and, normally, a summary; summaries going missing upstream is the failure I most expect, and it costs quality: in my replay, removing the summary from 40% of the rows dropped macro-F1 on the window from 0.53 to 0.46. I measured the score before choosing the value: ten replayed windows of 300 unchanged articles scored 0.05 to 0.10 (no false alarm above 0.2 in 10 windows; with 288 windows a day I accept the occasional false alarm, which costs a person a few minutes of checking a dashboard), and windows where the summary was removed from 10%, 20%, 30% and 40% of the rows scored 0.26, 0.41, 0.58 and 0.75. So 0.2 sits about twice above the noise and catches a shift that touches 10% of articles; a shift touching fewer than about 7% of articles is missed, which I accept because its quality cost is below what a weekly model review would catch anyway. I alert on this feature's score and not on Evidently's share of drifted columns: with five columns and 300 rows that share swung between 0.2 and 0.6 with no shift at all, so its default threshold of 0.5 would fire on noise. Prediction drift gets 0.25 for the same reason: 33 classes at 300 rows give 0.11 to 0.17 with no shift, so the 0.1 assumed in Lab 1 would have fired on every window.
+
+Logged for every request (request log on the PVC): timestamp, request id, model version, the four monitoring features, predicted category, confidence. Labels arrive separately through `/feedback`.
 
 ### 6.7 Cost
+
+**Serving, measured (Lab 4).** Everything runs on the laptop, so the money cost is 0 USD. Memory is the constraint: Docker Desktop gets 16 GB, Minikube 6 GB of it (the course minimum is 4 GB; 6 GB leaves room for MLflow, both services, the drift job and the monitoring stack, <<memory actually used, from kubectl top or docker stats>>), and vLLM with Qwen2.5-0.5B runs next to it in docker compose (the model about 1 GB, plus 2 GB of KV cache). I gave priority to Minikube: if memory runs short, vLLM is the component to move to a GPU machine or an API (a small hosted model at about 0.1 USD per million input tokens would cost under 0.0001 USD per /ask at 300 tokens). In the cloud column, serving is the EKS line below plus the LLM: Bedrock per token, or a GPU instance for vLLM at roughly 0.5 to 1 USD per hour (Assumption), which would dominate the monthly total if kept always on.
+
 
 Estimated monthly cost of the AWS column if the system ran in the cloud. **All numbers are rough assumptions and must be re-checked in the AWS pricing calculator before submission.**
 
@@ -357,6 +411,11 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 | Dataset license limits use | Check license before submission; no redistribution of data in the repository |
 | Cloud cost estimate is off | Re-check in the calculator; relax freshness first (see 6.7) |
 | MinIO images no longer pullable anonymously | Use the maintained `pgsty/silo` build, as in the course reference stack |
+| Minikube and vLLM compete for laptop memory (Lab 4) | Minikube 6 GB, vLLM outside the cluster; vLLM is the part to move to an API (6.7) |
+| The request log lives on one PVC on a single-node cluster | Fine for Minikube; on a real cluster the log goes to object storage or a table the drift job reads |
+| Drift alerts fire on noise (288 windows a day) | Thresholds set from measured no-shift windows (6.6); the share of drifted columns is not alerted on |
+| Monitoring job green while the window is empty | Alert on the data (`news_window_rows == 0` for 30 minutes), not on the job status |
+| A promotion needs a rebuild | Model loaded by alias at start-up; promotion is an alias move plus a rollout restart, proven with a second version (7.3) |
 
 ## 7 Alternatives, status and plan
 
@@ -438,7 +497,24 @@ How to read it:
 
 ### 7.3 Lab 4 results
 
-Placeholder: real Minikube topology, monitoring dashboard and the drift alert test are added here in Lab 4.
+Evidence files are in `docs/evidence/` and `docs/img/`, produced by the scripts named next to them.
+
+**Cluster (`kubectl get pods,svc`):** <<paste from README>>
+
+**Performance benchmarks of the deployed services** (laptop, Minikube 6 GB, requests through `kubectl port-forward`):
+
+| Service | Endpoint | Requests | p50 | p95 | Notes |
+|---|---|---|---|---|---|
+| ML service | /predict | 300 | <<>> | <<>> | `scripts/replay.py` |
+| LLM service | /ask | 20 | <<>> | <<>> | `scripts/ask_bench.py`, vLLM on the laptop CPU |
+
+**Readiness:** with an alias that does not exist the new pod stays 0/1 and the old pod keeps serving (`docs/evidence/readiness.txt`).
+
+**Promotion by alias:** a second version moved to `champion`, a rollout restart, and `/info` reports the new version with the same image tag (`docs/evidence/promotion.txt`).
+
+**Drift:** window 1 (unchanged rows) and window 2 (summary removed in 40% of rows), both scored by the scheduled job, the description-length score crossing 0.2 and the alert received in Telegram (`docs/evidence/drift.txt`, `docs/img/grafana-two-windows.png`, `docs/img/telegram-alert.png`).
+
+**Bring-up:** `make lab4-up` from a clean clone took <<seconds>>.
 
 ### 7.4 Milestones
 

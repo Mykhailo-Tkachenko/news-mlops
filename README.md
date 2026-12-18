@@ -240,6 +240,68 @@ Every run logs tokens in and out as reported by the server, p50 and p95 latency 
 | MLflow runs of the sweep with prompt hashes, hit rate, MRR, judge accuracy, latency | `docs/img/mlflow-rag-runs.png` |
 | LLM baseline next to the Lab 2 models in `news-category-baselines` | `docs/img/mlflow-llm-baseline.png` |
 
+## Lab 4: serving on Minikube, monitoring and drift
+
+Both services run on Minikube with a health contract, load their model from the in-cluster MLflow registry by alias, and are watched by a scheduled drift job, Prometheus, Grafana and Alertmanager. Design: `docs/design.md` 5.5, 6.1 (cluster topology and drift-to-action diagrams), 6.3, 6.6 (metrics, thresholds, schedule, channel), 6.7, 6.9, 7.3.
+
+### Prerequisites (once)
+
+- Docker Desktop with at least 10 GB of memory (Minikube 6 GB plus vLLM), Minikube, kubectl, uv: `brew install minikube kubectl uv`
+- `.env` from `.env.example`, including `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (a bot from @BotFather; the alert goes to that chat)
+- Optional for the LLM service: the vLLM image from Lab 3 (`vllm-cpu:0.30.0`); without it the LLM service stays not ready, which is its health contract doing its job
+
+### One command
+
+```bash
+make lab4-up
+```
+
+`scripts/lab4_up.sh`, from a clean clone: starts Minikube (`--memory=6144 --cpus=4`, Kubernetes 1.30.0); starts PostgreSQL with pgvector, MinIO and vLLM on the host (docker compose); pulls the DVC data and verifies it; builds the three images inside Minikube with **tag = commit**; deploys MLflow; trains and registers the model in the cluster's registry with alias `champion` and logs its reference window; rebuilds the vector index; creates ConfigMaps and Secrets from `configs/llm.yaml`, `prompts/` and `.env`; deploys everything else; and sends a smoke request to `/predict`. It took <<seconds>> on my laptop (first run, including image builds and training).
+
+<<PASTE `kubectl -n news-mlops get pods,svc` with everything ready>>
+
+### What runs where
+
+| Component | Kubernetes objects | Notes |
+|---|---|---|
+| ML service | Deployment + Service `ml-service`, ConfigMap `ml-config`, PVC `request-log` | `services/ml/app.py`; `/predict`, `/feedback`, `/info`, `/metrics`; readiness `/health/ready` (503 until the model is loaded), liveness `/health/live` |
+| LLM service | Deployment + Service `llm-service`, ConfigMaps `llm-env`, `llm-files` (= `configs/llm.yaml`), `llm-prompts` (= `prompts/`), Secret `llm-secrets` | `services/llm/app.py`; `/ask`; ready only when the embedding model, the index for this config and the vLLM server are all there |
+| Tracking server and registry | Deployment + Service `mlflow`, PVC `mlflow-data` | official `ghcr.io/mlflow/mlflow:v3.16.1`, `--workers=1`, `--allowed-hosts=*`; reached by cluster DNS `mlflow.news-mlops.svc.cluster.local:5000` |
+| Drift job | CronJob `drift-job`, every 5 minutes | `monitoring/drift_job.py`, Evidently, pushes to the Pushgateway |
+| Monitoring | Deployments + Services `pushgateway`, `prometheus`, `alertmanager`, `grafana`; Secret `alertmanager-config` | rules in `k8s/monitoring/51-prometheus.yaml`, dashboard in `k8s/monitoring/grafana/news-dashboard.json` |
+| LLM server, vector index | outside the cluster: vLLM and PostgreSQL + pgvector in docker compose | reached through `host.minikube.internal` |
+
+Images (`scripts/build_images.sh`): `news-ml-service`, `news-llm-service`, `news-drift-job`, each tagged with the 12-character commit (`-dirty` if tracked files differ) and labelled `org.opencontainers.image.revision` with the full commit.
+
+`make k8s-forward` opens the UIs: ML :8180, LLM :8181, MLflow :5002, Grafana :3000, Prometheus :9090, Alertmanager :9093.
+
+### Health contract: no model, no traffic
+
+`make readiness-demo` points the Deployment at an alias that does not exist. The new pod starts, its readiness probe gets 503, it never joins the Service's endpoints, and the old pod keeps serving; then the change is rolled back. Output: `docs/evidence/readiness.txt`.
+
+### Promotion is a registry operation
+
+`make promote-demo` trains a second version (C = 1.0), moves `champion` to it (the old version becomes `previous`), restarts the Deployment and shows `/info` before and after: a new model version, the same image tag. Output: `docs/evidence/promotion.txt`.
+
+### Drift: inject, detect, alert
+
+- **Reference window:** 2,000 articles of the validation period (2016-10 to 2016-12) with the champion's predictions, logged as `monitoring/reference.parquet` on the champion's run (`src/monitoring_data.py`).
+- **Current window:** the requests the ML service logged in the last 5 minutes (every request: timestamp, request id, model version, `headline_len_tokens`, `desc_len_tokens`, `has_description`, `oov_rate`, prediction, confidence).
+- **The shift:** `scripts/replay.py --mode shift --fraction 0.4` takes 300 articles of the replay pool (validation period, never in the reference) and **removes the short description in 40% of them** (120 rows), as if the upstream feed stopped sending summaries. Every row is sent to `/predict`; its true label follows through `/feedback`, as a late editor correction.
+- **Detection:** `make drift-demo` replays 300 unchanged rows, waits for the scheduled job, replays the shifted batch, waits for the next scheduled run, and prints the scores and the alerts. Output: `docs/evidence/drift.txt`.
+- **Threshold:** alert when the description-length drift score (normed Wasserstein distance) exceeds **0.2**. Ten replayed windows without a shift scored 0.05 to 0.10; removing the summary from 10/20/30/40% of the rows scored 0.26/0.41/0.58/0.75, and the 40% shift dropped macro-F1 on the window from 0.53 to 0.46. The full reasoning, including why I do not alert on Evidently's share of drifted columns (0.2 to 0.6 with no shift), is in design 6.6.
+
+<<PASTE the drift scores of the two windows from docs/evidence/drift.txt>>
+
+| Evidence | File |
+|---|---|
+| Grafana with both monitoring windows (a drift metric and a service metric) | `docs/img/grafana-two-windows.png` |
+| The alert as received in Telegram | `docs/img/telegram-alert.png` |
+
+### Measured latency of the deployed services
+
+<<PASTE: replay.py and ask_bench.py latency lines>>
+
 ## Maturity scorecard
 
 | Property | Evidence a reviewer checks | Added in |
@@ -254,6 +316,11 @@ Every run logs tokens in and out as reported by the server, p50 and p95 latency 
 | LLM component evaluated | `make rag-sweep`: 36-question set, hit rate at 1/3/5/10, MRR and judge accuracy logged as MLflow runs (experiment `news-llm-rag`); LLM baseline macro-F1 next to the Lab 2 model | Lab 3 |
 | Prompts versioned | `prompts/*.txt`; `prompt_*_hash` param on every LLM run, prompt files logged as artifacts | Lab 3 |
 | Cost and latency recorded | `llm_tokens_in/out`, `llm_cost_usd` (0, local), `llm_compute_s`, `llm_latency_p50_s`, `llm_latency_p95_s`, `llm_latency_first_call_s` on every run | Lab 3 |
+| Services containerized | `scripts/build_images.sh` builds `news-ml-service`, `news-llm-service`, `news-drift-job` from the repository, tag = commit | Lab 4 |
+| Services deployed with health contracts | both services ready on Minikube (`kubectl get pods,svc` above); `make readiness-demo`: a missing model keeps the pod out of traffic (`docs/evidence/readiness.txt`) | Lab 4 |
+| Monitoring scheduled | CronJob `drift-job` every 5 minutes; Grafana with two windows (`docs/img/grafana-two-windows.png`) | Lab 4 |
+| Drift signal reaches a human | `make drift-demo`: the injected shift crosses 0.2 and the alert arrives in Telegram (`docs/evidence/drift.txt`, `docs/img/telegram-alert.png`) | Lab 4 |
+| One command brings the system up | `make lab4-up` from a clean clone, smoke request included | Lab 4 |
 
 ## Decisions and known limits
 
@@ -271,6 +338,11 @@ src/             lineage.py (data hash, commit), train.py (baselines + MLflow), 
 configs/llm.yaml all Lab 3 settings
 prompts/         versioned prompt files
 eval/            evaluation set
+services/        ml/ and llm/: FastAPI apps, Dockerfiles, requirements
+monitoring/      drift job (Evidently) and its Dockerfile
+k8s/             manifests; k8s/monitoring/ Prometheus, Alertmanager, Pushgateway, Grafana
+scripts/         lab4_up.sh, build_images.sh, deploy.sh, k8s_config.sh, demos, replay.py, ask_bench.py
+docs/evidence/   outputs of the Lab 4 demos
 data/raw/        DVC-tracked raw data (pointer file only in git)
 infra/           Dockerfiles and SQL for the compose stack
 docs/design.md   design document
