@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One command, from a clean clone: cluster, images, registry with a model, every component, a smoke test.
-#   make lab4-up        (prerequisites: Docker Desktop >= 10 GB, minikube, kubectl, uv, a filled .env)
+#   make lab4-up        (SKIP_BUILD=1 make lab4-up: no image build, deploy the newest built images)
+#   prerequisites: Docker Desktop >= 10 GB, minikube, kubectl, uv, a filled .env
 . "$(dirname "$0")/lib.sh"
 START=$(date +%s)
 t() { echo "   [$(( $(date +%s) - START ))s]"; }
@@ -31,8 +32,16 @@ AWS_ACCESS_KEY_ID=$MINIO_ROOT_USER AWS_SECRET_ACCESS_KEY=$MINIO_ROOT_PASSWORD uv
 uv run python src/lineage.py verify
 t
 
-log "4/9 Images, tag = commit $TAG"
-scripts/build_images.sh
+if [ "${SKIP_BUILD:-0}" = 1 ]; then
+  # No rebuild (e.g. the Docker network is down): deploy the newest images already in the node.
+  IMAGE_TAG=$(minikube ssh -- docker images news-ml-service --format '{{.Tag}}' | head -1 | tr -d '\r')
+  [ -n "$IMAGE_TAG" ] || { echo "SKIP_BUILD=1 but no news-ml-service image in Minikube"; exit 1; }
+  export IMAGE_TAG; TAG=$IMAGE_TAG
+  log "4/9 Images: SKIP_BUILD=1, reusing the images tagged $TAG"
+else
+  log "4/9 Images, tag = commit $TAG"
+  scripts/build_images.sh
+fi
 t
 
 log "5/9 MLflow in the cluster"

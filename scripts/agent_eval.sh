@@ -5,11 +5,11 @@
 . "$(dirname "$0")/lib.sh"
 mkdir -p docs/evidence/agent
 curl -sf localhost:8000/v1/models >/dev/null || { echo "vLLM is not answering on :8000: make llm-up"; exit 1; }
-forward ml-service 8180 8000
-forward llm-service 8181 8000
-forward mlflow 5002 5000
-curl -sf -X POST localhost:8181/retrieve -H 'Content-Type: application/json' -d '{"query": "test", "k": 1}' >/dev/null \
-  || { echo "llm-service has no /retrieve yet: rebuild and redeploy (make k8s-images k8s-deploy)"; exit 1; }
+forward ml-service 8180 8000    # predict: the Lab 4 endpoint on Minikube
+forward mlflow 5002 5000        # evaluation runs are logged to the in-cluster MLflow
+# retrieve runs the Lab 3 retriever against pgvector on the host (configs/agent.yaml, mode local);
+# with mode http it calls llm-service /retrieve instead:
+if grep -q "mode: http" configs/agent.yaml; then forward llm-service 8181 8000; fi
 export MLFLOW_TRACKING_URI=http://localhost:5002
 start=$(date +%s)
 

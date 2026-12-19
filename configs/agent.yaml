@@ -29,7 +29,11 @@ agent:
 
 tools:
   retrieve:
-    url: http://localhost:8181/retrieve   # llm-service on Minikube (make k8s-forward)
+    # local: the Lab 3 retriever (src/rag_index.py) in the agent's process, against pgvector on the
+    #        host, with the same index id the LLM service computes. http: llm-service /retrieve on
+    #        Minikube (the same code behind an endpoint; needs the image of this commit).
+    mode: local
+    url: http://localhost:8181/retrieve
     k: 3                                  # hit@3 0.833 in the Lab 3 sweep, vs 0.722 at 1
     max_chars: 280                        # per chunk in the observation the model reads
     timeout_s: 30

@@ -9,6 +9,8 @@ k() { $KUBECTL -n "$NS" "$@"; }
 TAG=$(git rev-parse --short=12 HEAD)
 COMMIT=$(git rev-parse HEAD)
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then TAG="$TAG-dirty"; fi
+# IMAGE_TAG=<tag> deploys images already built into Minikube (set by lab4_up.sh with SKIP_BUILD=1).
+TAG=${IMAGE_TAG:-$TAG}
 # .env holds local credentials (never committed)
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }

@@ -3,7 +3,8 @@
 Each tool has a name, the input fields it takes, a one-line description the model reads, and a
 function that calls the service over HTTP and returns a short text observation plus the raw JSON.
 
-  retrieve(query)                  -> llm-service POST /retrieve  (the Lab 3 retriever, pgvector)
+  retrieve(query)                  -> the Lab 3 retriever: src/rag_index.py over pgvector (mode local),
+                                      or llm-service POST /retrieve (mode http), same code and index
   predict(headline, description)   -> ml-service  POST /predict   (the Lab 4 champion model)
 
 Errors are classified so the loop can decide: TransientToolError (timeout, connection refused,
@@ -50,13 +51,46 @@ def post_json(url: str, body: dict, timeout: float) -> dict:
         raise TransientToolError(f"cannot reach {url}: {exc}") from exc
 
 
+class LocalRetriever:
+    """The Lab 3 retriever in this process: same embedding model, index id and query as the service."""
+
+    def __init__(self):
+        import rag_index
+        from lineage import dvc_md5
+        from llm_common import index_id, load_config
+
+        llm_cfg = load_config()
+        self.rag_index = rag_index
+        self.index_id = index_id(llm_cfg, dvc_md5(rag_index.ROOT))
+        conn = rag_index.connect()
+        info = rag_index.index_info(conn, self.index_id)
+        conn.close()
+        if info is None:
+            raise SystemExit(f"vector index {self.index_id} does not exist: run make index")
+        self.embedder = rag_index.Embedder(llm_cfg)
+
+    def search(self, query: str, k: int) -> dict:
+        try:
+            vec = self.embedder.queries([query])[0]
+            conn = self.rag_index.connect()
+            hits = self.rag_index.search(conn, self.index_id, vec, k)
+            conn.close()
+        except Exception as exc:  # database down: worth a retry
+            raise TransientToolError(f"retriever failed: {exc}") from exc
+        return {"hits": [{"article_id": h["article_id"], "chunk_id": h["chunk_id"], "text": h["text"],
+                          "distance": round(h["distance"], 4)} for h in hits],
+                "k": k, "index_id": self.index_id}
+
+
 def make_tools(cfg: dict, fault: str | None = None) -> dict[str, Tool]:
     """fault: name of a tool that returns a transient error on every call (the budget demo)."""
     tcfg = cfg["tools"]
+    local = LocalRetriever() if tcfg["retrieve"].get("mode", "http") == "local" else None
 
     def maybe_fail(name: str) -> None:
         if fault == name:
-            raise TransientToolError(f"HTTP 503 from {tcfg[name]['url']}: injected fault (--fault {name})")
+            where = "local retriever" if (name == "retrieve" and local) else tcfg[name]["url"]
+            raise TransientToolError(f"HTTP 503 from {where}: injected fault (--fault {name})")
 
     def retrieve(args: dict) -> tuple[str, dict]:
         maybe_fail("retrieve")
@@ -64,7 +98,10 @@ def make_tools(cfg: dict, fault: str | None = None) -> dict[str, Tool]:
         if not query:
             raise ToolError("retrieve needs a non-empty query")
         c = tcfg["retrieve"]
-        out = post_json(c["url"], {"query": query, "k": c["k"]}, c["timeout_s"])
+        if local is not None:
+            out = local.search(query, c["k"])
+        else:
+            out = post_json(c["url"], {"query": query, "k": c["k"]}, c["timeout_s"])
         lines = []
         for i, hit in enumerate(out["hits"], start=1):
             text = hit["text"] if len(hit["text"]) <= c["max_chars"] else hit["text"][: c["max_chars"]] + " ..."
