@@ -349,7 +349,15 @@ The shift crossed the threshold, the alert fired, and quality on the labelled wi
 
 ### Measured latency of the deployed services
 
-<<PASTE: replay.py and ask_bench.py latency lines>>
+```text
+$ uv run python scripts/replay.py ...            (ML service, 300 requests per window)
+client-side latency of /predict: p50=2 ms p95=4 ms (through kubectl port-forward)
+
+$ uv run python scripts/ask_bench.py --n 20      (LLM service, first 20 questions of the Lab 3 set)
+/ask x20: p50=1.11 s  p95=2.62 s  errors=0  tokens in/out=3337/542
+```
+
+Memory while everything ran (`docker stats`): the Minikube node 4.83 GiB of its 6 GiB, the vLLM container 5.67 GiB.
 
 ## Maturity scorecard
 
