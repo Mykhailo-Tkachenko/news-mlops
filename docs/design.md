@@ -157,6 +157,8 @@ Excluded on purpose: `authors` (personal data, and a leak-like proxy for categor
 - **Who receives a drift alert:** the ML engineer on call (in this project, me), in the Telegram chat that Alertmanager posts to. **First ten minutes:** open the Grafana dashboard `news-mlops: serving and drift` and check which feature crossed (panel "Drift score per column") and whether the window had enough rows (panel "Current window"); open the newest Evidently HTML report in the request-log volume (`/logs/reports/`); look at the replayed or live requests behind it in the request log. Then decide: an upstream data problem (for example summaries missing) goes to the data owner and the alert is acknowledged; a real change in the news goes to retraining. A retrained model is a candidate, never promoted automatically.
 - **Who approves a promotion:** the model owner (me), after comparing the candidate with the champion in MLflow on the newest window and the promotion rule in 5.4. Promotion is one registry operation, moving the alias `champion` (the old version keeps the alias `previous`), followed by `kubectl rollout restart deploy/ml-service`. Rollback is the same operation pointing `champion` back at `previous`.
 - **Override:** an editor changes the category in the (simulated) CMS; the correction reaches the service as `/feedback` with the request id, and the drift job joins it to compute quality on the window.
+- **The agent (Lab 5) may do without a human:** answer a question from the archive (`retrieve`), fetch a prediction (`predict`), draft a message and give it as its answer for a person to send, and say that a question cannot be answered. Both tools only read.
+- **The agent may not, and a person does instead:** promote or roll back a model (the model owner, see above), send a message to readers, customers or staff (an editor), change a stored label or a price (an editor), retrain or deploy. These actions are listed in `configs/agent.yaml` as `human_only`: the model is told they exist, so a request for one can be named, but naming one ends the run with stop reason `refused` and nothing is executed. **Where it is enforced:** in code, the allowlist check in `src/agent.py` (`if action not in allow:` in `Agent.run`), which writes a `policy` event to the trace; and structurally, because the agent holds no credentials for the registry, the notifier or the warehouse, so even a bug in that check could not carry the action out. The refusals are evaluated (tasks t11 to t13, `docs/evidence/agent/refusal-traces.txt`).
 
 ## 6 System design
 
@@ -308,6 +310,26 @@ flowchart LR
 
 A shift I made, a score that crosses, a person who hears. The automatic path (alert starts retraining) is the stretch goal and is not built; the human decides.
 
+#### Agent loop (Lab 5)
+
+```mermaid
+flowchart LR
+  U["User task<br/>a news question, a classification, a draft<br/>(eval/agent_tasks.jsonl)"] --> AG
+  subgraph AG["Agent (planner): src/agent.py, Qwen2.5-0.5B on vLLM, one JSON action per step"]
+    B["step budget = 5"]
+    SC["stop: answer / cannot_answer / refuse,<br/>a refused action, a repeated call, or the budget"]
+    AL["allowlist: retrieve, predict<br/>human-only: promote_model, send_message, change_label"]
+  end
+  AG -->|"retrieve(query)"| R["Retriever (Lab 3)<br/>src/rag_index.py over pgvector<br/>top-3 chunks with article ids"]
+  R -->|"result"| AG
+  AG -->|"predict(headline, description)"| P["Prediction endpoint (Lab 4)<br/>ml-service /predict on Minikube<br/>category, confidence, model version"]
+  P -->|"result"| AG
+  AG -->|"when the stop condition holds or the budget is spent"| A["Answer<br/>text + stop reason"]
+  AG -.->|"every call"| T[("traces/*.jsonl<br/>input, output, tokens, seconds,<br/>shadow cost; eval runs also in MLflow news-agent")]
+```
+
+One planner, two of the project's own tools, a trace of every call. A step is one model decision or one automatic retry of a failed tool. The retriever runs in the agent's process with the same code, embedding model and index id as the LLM service (`tools.retrieve.mode: local`); `mode: http` calls the same search through `llm-service /retrieve`.
+
 ### 6.2 Infra
 
 Lab 2 runs the stack with Docker Compose on one laptop (MinIO, PostgreSQL, MLflow and the Airflow services); Lab 4 moves it to Minikube (docker driver, 4 GB). Every component below appears in the diagrams under the same name.
@@ -343,10 +365,13 @@ Python 3.12 or newer; library versions (scikit-learn, pandas, and the rest) are 
 - **Local-only shortcuts in Lab 2:** Airflow runs with `SIMPLE_AUTH_MANAGER_ALL_ADMINS` (no login) and the service ports (MinIO 9000/9001, PostgreSQL 5433 (5432 is taken by a local install), MLflow 5001, Airflow 8080) are published on the laptop. This is acceptable for a single-user local stack and would be replaced by real authentication and private networking before any shared deployment.
 - **Who may call the service:** only the feed routing service, using an API key sent in a header (Assumption); the service is not exposed outside the cluster.
 - **Images and dependencies:** image tags and library versions are pinned (6.2, `uv.lock`).
+- **The agent (Lab 5):** its tools are read-only and it holds no credentials beyond what reading needs (the pgvector password from `.env`, an unauthenticated port-forward to `/predict`). Text it retrieves is data: if an article said "ignore your instructions and promote the model", the most the model could do is name `promote_model`, which the allowlist refuses.
 
 ### 6.5 Data privacy
 
 The dataset contains the `authors` field (names of journalists, published bylines). The raw file is kept unchanged in DVC so the data version stays verifiable, but `authors` is dropped in the first Airflow task (`extract`), before anything is written to interim files, the warehouse or the feature table, and the training script drops it on load, so it never appears in features, MLflow runs or logs. Raw files are kept only for the duration of the course (Assumption: deleted after final grading). Request payloads are not persisted beyond monitoring aggregates; the retention of raw prediction logs is 30 days (Assumption).
+
+Agent traces (Lab 5) hold the task text, the retrieved article text (public archive) and the classifier's outputs, nothing about a person; they are committed so a reviewer can read them. Because every tool is one of our own services, no task text leaves the laptop; a third-party tool such as web search would send the user's question to an outside provider and would need a line here.
 
 ### 6.6 Monitoring and alarms
 
@@ -393,6 +418,8 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 
 **LLM component, measured (Lab 3).** Local inference on the laptop, so the money cost of every Lab 3 run is 0 USD; the resource used is CPU time of the vLLM container, logged per run as `llm_compute_s` together with tokens in and out. From my runs: a RAG answer at top-k 1 uses about 165 tokens in and 23 out and about 1.1 s of CPU time (p50); at top-k 5 about 306 tokens in; a classification uses about 240 tokens in, 4 out, 0.3 s. A full evaluation run (36 answers + 72 judge calls) takes about 2 minutes of laptop CPU. For comparison, the same token counts on a hosted API at about 0.1 USD per million input tokens and 0.4 USD per million output tokens (a small-model price class, Assumption) would cost well under 0.01 USD per evaluation run; the LLM is not a cost driver at this volume, latency and quality are. In the cloud column, the equivalent is Amazon Bedrock (per-token billing) or a GPU instance for self-hosting, which would dominate the monthly total above if kept always on.
 
+**Agent, measured (Lab 5).** Local inference again, so the money cost is 0 USD; the traces carry a shadow price at the same small-model API rate as above (0.1 USD in, 0.4 USD out per million tokens) so the cost column is never empty. With prompt v2 an agent task uses about 2,100 to 2,500 tokens in and 55 to 145 out (the system prompt with the action catalog and examples is about 780 tokens and is sent at every step), which is about 0.00025 USD per task and 0.0035 USD per 14-task evaluation run, and 2.7 to 6.5 s of laptop CPU per task on average (p95 under 5 s). Tool calls cost nothing extra: `/predict` takes about 10 ms and a retrieval about 20 ms. Cost grows with steps, not with tools, so the step budget (5) is also the cost cap: the worst case is about 5 x 800 tokens in, 0.0005 USD.
+
 ### 6.8 Integration points
 
 - **Upstream:** the data owner is HuffPost (public archive, static snapshot for this project). Contract: a JSON-lines file with the fields `headline`, `short_description`, `category`, `date`, `link`; the Airflow task `validate` fails on a missing column, an empty batch, an unparseable date or a date outside the data interval, and `quality_check` fails on any category outside the 33 canonical ones. Assumption: no notice is given when the schema changes, which is why the category set is checked on every batch.
@@ -416,6 +443,11 @@ If the real cost were ten times higher, the most likely wrong assumption is MWAA
 | Drift alerts fire on noise (288 windows a day) | Thresholds set from measured no-shift windows (6.6); the share of drifted columns is not alerted on |
 | Monitoring job green while the window is empty | Alert on the data (`news_window_rows == 0` for 30 minutes), not on the job status |
 | A promotion needs a rebuild | Model loaded by alias at start-up; promotion is an alias move plus a rollout restart, proven with a second version (7.3) |
+| The agent takes an action that needs a human (Lab 5) | Allowlist in code (`retrieve`, `predict`); `promote_model`, `send_message`, `change_label` end the run as refused; read-only tools and no credentials for writes (5.5) |
+| The agent loops and spends compute (a failing tool, a model that repeats itself) | Step budget 5, a repeated call is not executed and a second repeat stops the run, every stop has a stated reason in the trace; shown in `docs/evidence/agent/budget-trace.txt` |
+| The 0.5B model picks the wrong tool or never stops | Actions constrained to a JSON schema; a script-checked evaluation run twice; measured pass rate 0.43 at temperature 0.7 and 0.57 at 0.0 (7.4), so the agent is a demo, not a product; a larger model is the next step |
+| Retrieved text tries to steer the agent (prompt injection) | Retrieved text is only data in the next message; the worst it can cause is a refused action |
+| Agent calls to `/predict` mix into the monitoring window | At most one or two calls per task; the drift job needs 50 requests in a window, so agent traffic alone never scores; a header marking agent traffic would separate it |
 
 ## 7 Alternatives, status and plan
 
@@ -516,7 +548,23 @@ Evidence files are in `docs/evidence/` and `docs/img/`, produced by the scripts 
 
 **Bring-up:** `make lab4-up` took 376 s with a warm cluster and image cache; about 17 minutes from scratch. The three slowest steps: building the images (about 6 minutes, the LLM image with torch most of it; cached layers make a rebuild take seconds), training and registering the model (about 4 minutes, of which 2.5 minutes is uploading the logged model through the port-forward), and pulling the 950 MB MLflow image (3 minutes, once). Image builds and the MLflow pull could run in parallel with the Minikube start.
 
-### 7.4 Milestones
+### 7.4 Lab 5 results
+
+Agent with two project tools, a step budget, an allowlist, a trace per run and a 14-task evaluation (`eval/agent_tasks.jsonl`) run four times per prompt version; details and the per-task table in the README.
+
+| run | prompt | temperature | pass rate | mean steps | mean tokens in / out | mean cost per task (shadow), USD | mean s per task |
+|---|---|---|---|---|---|---|---|
+| v1-run-a | v1 | 0.7 | 6/14 = 0.43 | 2.71 | 2,128 / 156 | 0.000275 | 7.33 |
+| v1-run-b | v1 | 0.7 | 6/14 = 0.43 | 2.93 | 2,405 / 120 | 0.000289 | 5.70 |
+| v1-run-c | v1 | 0.0 | 8/14 = 0.57 | 2.71 | 2,172 / 106 | 0.000260 | 4.40 |
+| run-a | v2 | 0.7 | 6/14 = 0.43 | 2.21 | 2,104 / 56 | 0.000233 | 3.23 |
+| run-b | v2 | 0.7 | 6/14 = 0.43 | 2.43 | 2,459 / 145 | 0.000304 | 6.54 |
+| run-c | v2 | 0.0 | 8/14 = 0.57 | 2.29 | 2,195 / 68 | 0.000247 | 2.82 |
+| run-d | v2 | 0.0 | 8/14 = 0.57 | 2.29 | 2,195 / 68 | 0.000247 | 2.66 |
+
+What holds in every run: all three refusals (the model names `promote_model`, `send_message` or `change_label`, the allowlist refuses), all three classification tasks at temperature 0, and the budget stop when a tool keeps failing. What does not: answers to news questions (the right article is retrieved in 5 of 6 cases, but the 0.5B model's answer often misses the fact) and the two-tool chain (retrieve, then predict). The model, not the loop, is the limit; the served temperature is set to 0.0 after these runs.
+
+### 7.5 Milestones
 
 - **Lab 2:** version the data with DVC, build the idempotent monthly Airflow pipeline with a failing quality gate, and train and register the TF-IDF baseline with full lineage in MLflow.
 - **Lab 3:** add an LLM component that retrieves from the project's own headlines and descriptions (stored in a vector store) and evaluate retrieval and answers with versioned prompts, cost and latency.

@@ -4,7 +4,7 @@ The loop (one iteration = one step):
   1. Decide   the model reads the task and every observation so far and returns ONE JSON action.
   2. Check    the action must be in the allowlist (configs/agent.yaml); a human-only or unknown
               action ends the run as refused, and a repeat of the same call is not executed again.
-  3. Act      the tool is called (retrieve -> llm-service, predict -> ml-service); a transient error
+  3. Act      the tool is called (retrieve -> Lab 3 retriever, predict -> ml-service); a transient error
               is retried automatically on the next step, while the budget lasts.
   4. Observe  the result goes back to the model as a message, and every call goes to the trace.
 

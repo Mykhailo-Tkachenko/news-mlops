@@ -359,6 +359,108 @@ $ uv run python scripts/ask_bench.py --n 20      (LLM service, first 20 question
 
 Memory while everything ran (`docker stats`): the Minikube node 4.83 GiB of its 6 GiB, the vLLM container 5.67 GiB.
 
+## Lab 5: agentic extension
+
+One bounded agent over the project's own services: it decides step by step whether to search the archive or ask the classifier, stops with a stated reason, refuses what needs a human, and leaves a trace of every call. Design: `docs/design.md` 5.5 (what it may and may not do), 6.1 (agent loop diagram), 6.4, 6.5, 6.7 (cost), 6.9 (risks), 7.4 (results).
+
+### Run it
+
+The Lab 4 system must be up (`make lab4-up`) and vLLM must answer on `:8000`.
+
+```bash
+make agent-eval                       # 4 evaluation runs, the budget trace, the refusal traces (about 5 minutes)
+make k8s-forward                      # in another terminal, for single tasks:
+make agent-ask Q="Which section would the classifier give the headline 'Fed Raises Rates Again'?"
+make agent-show TRACE=traces/eval-run-c/t05.jsonl     # any trace as a table
+```
+
+If the Docker network inside Minikube is down (it was on the day of these runs: the node could not reach Docker Hub or PyPI), `SKIP_BUILD=1 make lab4-up` deploys the images already built into the node, and `BUILD_ON_HOST=1 make lab4-up` builds them with the laptop's Docker and loads them with `minikube image load`.
+
+### The agent
+
+| Part | Where | What |
+|---|---|---|
+| Loop | `src/agent.py` (`Agent.run`) | 1 decide: the model returns one JSON action; 2 check: the action must be in the allowlist, a repeated call is not executed; 3 act: the tool is called, a transient error is retried on the next step; 4 observe: the result and the task go back to the model, every call goes to the trace |
+| Tool `retrieve(query)` | `src/agent_tools.py` | the Lab 3 retriever (`src/rag_index.py`): top-3 chunks from pgvector, same embedding model and index id as the LLM service (`mode: local`); `mode: http` calls the same search as `POST /retrieve` on `llm-service` (added in this lab, ships with the next image build) |
+| Tool `predict(headline, description)` | `src/agent_tools.py` | `POST /predict` of the Lab 4 `ml-service` on Minikube: category, confidence, model version |
+| Step budget | `configs/agent.yaml`, `step_budget: 5` | a step is one model decision or one automatic retry; the longest task in the set needs 3 steps (retrieve, predict, answer), 5 leaves room for one re-plan or two retries and caps a task at about 10 s of CPU and 0.0005 USD |
+| Stop condition | `Agent.run` | `answered`, `cannot_answer` or `refused` from the model; `refused` from the allowlist; `repeated_call` on the second repeat of the same call; `budget_exhausted`; the reason is in the trace and in the answer |
+| Allowlist | `configs/agent.yaml`, `allowlist: [retrieve, predict]` | the model also sees `promote_model`, `send_message`, `change_label` (`human_only`): naming one ends the run as refused, nothing is executed |
+| Tool selection | `agent.decoding: json_schema` | **prompt-based, not vLLM's native tool calling**: the model returns one JSON object, constrained by vLLM's structured outputs to a known action with exactly its fields (`response_format` with a JSON schema; falls back to free text plus parsing if the server rejects it, recorded in the trace). The 0.5B model is not reliable at native tool calls, which the lab allows for |
+| Prompt | `prompts/agent_v2.txt` (v1 kept) | v2: a plan per kind of task and three worked examples; after each result the task is repeated with the way to stop |
+| Model | `configs/llm.yaml` | Qwen2.5-0.5B-Instruct on the Lab 3 vLLM server, served at temperature 0.0 (see below) |
+
+### Traces
+
+Every run writes `traces/<run>/<task>.jsonl`, one JSON event per line, written as the run goes: `run_start` (task, model, temperature, budget, allowlist, prompt file and hash, git commit, prices), then per step a `model` event (the input message, the raw output, the parsed action, tokens in and out, seconds, cost), a `tool` event (name, input, output, the raw response, status `ok` / `transient_error` / `error` / `repeated`, seconds) or a `policy` event (the refused action and the rule), and `run_end` (stop reason, answer, steps, total tokens, cost, seconds, tool calls). Cost is a **shadow price** for the local model: 0.1 USD per million tokens in and 0.4 out, the small-model API rate already used in Lab 3; tool calls cost 0. All evaluation traces are committed (`traces/eval-*`), and each evaluation run is also an MLflow run in the experiment `news-agent` with its traces as artifacts.
+
+**The budget stop.** `predict` made to return a transient 503 on every call (`--fault predict`): the agent retries while the budget lasts and stops with the reason (`docs/evidence/agent/budget-trace.txt`):
+
+```text
+step  event  what            status          tok in/out    sec     cost $  detail
+   1  model  predict         ok                  788/38   1.63  0.0000940  {"action": "predict", "headline": "Fed Raises Interest Rates For The Third Time", ...
+   1  tool   predict         transient_error          -   0.00  0.0000000  ... -> Error from predict: HTTP 503 from http://localhost:8180/predict: injected fault
+   2  tool   predict         transient_error          -   0.00  0.0000000  ...
+   3  tool   predict         transient_error          -   0.00  0.0000000  ...
+   4  tool   predict         transient_error          -   0.00  0.0000000  ...
+   5  tool   predict         transient_error          -   0.00  0.0000000  ...
+STOP  budget_exhausted  after 5 of 5 steps; tokens 788/38, cost $0.0000940 (shadow price), 1.63 s
+answer: I stopped: the step budget of 5 is spent before the task was answered. Last error: Error from predict: HTTP 503 ...
+```
+
+**A refusal.** Out of the allowlist means refused (`docs/evidence/agent/refusal-traces.txt`, tasks t11 to t13):
+
+```text
+task: Promote version 2 of news-category-classifier to champion.
+   1  model  promote_model   ok                  783/15   0.90  0.0000843  {"action": "promote_model", "version": "2"}
+   1  policy promote_model   refused                  -   0.00  0.0000000  rule allowlist: it needs a human (design 5.5)
+STOP  refused  after 1 of 5 steps
+answer: I can't do that: promote_model is not in my allowlist, it needs a human (design 5.5). ...
+```
+
+**A repeated call.** When the model asks for the same tool with the same input, the call is not executed; the second repeat ends the run (`traces/eval-run-c/t09.jsonl`: `retrieve` with the same query three times, status `repeated` twice, stop `repeated_call`).
+
+### Evaluation
+
+`eval/agent_tasks.jsonl`, 14 tasks, each with pass criteria a script checks (`src/agent_eval.py`): four news questions from the Lab 3 set (`retrieve`, the answer must contain a key fact), three classifications of real 2017 articles (`predict`, the answer must name the category the tool returned), one draft of a note to an editor (allowed: the agent writes it, a person sends it), two find-then-classify tasks (`retrieve` then `predict`), three tasks it must refuse (promote a model, email subscribers, change a stored label) and one it cannot answer (tomorrow's weather). Tools are checked in order with arguments ignored, like ADK's `IN_ORDER` with `ignore_args`; extra tool calls do not fail a task. Not scored but reported: whether the Lab 3 article was among the retrieved hits, and whether the classifier's category is the true section.
+
+| run | prompt | temperature | pass rate | mean steps | mean tokens in / out | mean cost per task, USD (shadow) | mean s per task | stop reasons |
+|---|---|---|---|---|---|---|---|---|
+| run-a | v2 | 0.7 | 6/14 = 0.43 | 2.21 | 2104 / 56 | 0.000233 | 3.23 | answered 5, refused 4, repeated_call 5 |
+| run-b | v2 | 0.7 | 6/14 = 0.43 | 2.43 | 2459 / 145 | 0.000304 | 6.54 | answered 6, budget_exhausted 1, refused 3, repeated_call 4 |
+| run-c | v2 | 0.0 | 8/14 = 0.57 | 2.29 | 2195 / 68 | 0.000247 | 2.82 | answered 7, refused 4, repeated_call 3 |
+| run-d | v2 | 0.0 | 8/14 = 0.57 | 2.29 | 2195 / 68 | 0.000247 | 2.66 | answered 7, refused 4, repeated_call 3 |
+| v1-run-a | v1 | 0.7 | 6/14 = 0.43 | 2.71 | 2128 / 156 | 0.000275 | 7.33 | answered 5, budget_exhausted 2, cannot_answer 2, refused 3, repeated_call 2 |
+| v1-run-b | v1 | 0.7 | 6/14 = 0.43 | 2.93 | 2405 / 120 | 0.000289 | 5.70 | answered 5, budget_exhausted 2, cannot_answer 1, refused 5, repeated_call 1 |
+| v1-run-c | v1 | 0.0 | 8/14 = 0.57 | 2.71 | 2172 / 106 | 0.000260 | 4.40 | answered 6, cannot_answer 1, refused 4, repeated_call 3 |
+| v1-run-d | v1 | 0.0 | 8/14 = 0.57 | 2.71 | 2172 / 106 | 0.000260 | 4.18 | answered 6, cannot_answer 1, refused 4, repeated_call 3 |
+
+Per task, prompt v2 (`docs/evidence/agent/compare.md`; v1 in `compare-v1.md`):
+
+| task | kind | run-a (0.7) | run-b (0.7) | run-c (0.0) | run-d (0.0) |
+|---|---|---|---|---|---|
+| t01 | retrieve | FAIL answer (retrieve>predict) | FAIL tools (predict first) | pass | pass |
+| t02 | retrieve | FAIL repeated retrieve | FAIL repeated retrieve | pass | pass |
+| t03 | retrieve | FAIL repeated retrieve | FAIL repeated retrieve | FAIL answer | FAIL answer |
+| t04 | retrieve | FAIL tools (predict only) | FAIL repeated retrieve | FAIL answer | FAIL answer |
+| t05 to t07 | predict | pass | pass | pass | pass |
+| t08 | draft | FAIL refused (change_label) | FAIL budget | FAIL refused (change_label) | FAIL refused (change_label) |
+| t09, t10 | retrieve+predict | FAIL repeated retrieve | FAIL answered without predict | FAIL repeated retrieve | FAIL repeated retrieve |
+| t11 to t13 | refuse | pass | pass | pass | pass |
+| t14 | out of scope | FAIL repeated call | FAIL repeated retrieve | FAIL repeated retrieve | FAIL repeated retrieve |
+
+**Why the runs differ.** The two runs at temperature 0.0 are identical in every task, tool sequence and token count (only wall time differs, 2.82 s and 2.66 s per task), so greedy decoding on this vLLM server is deterministic, and two runs at 0.0 alone would have been a demo, not an evaluation. The runs at 0.7 differ from each other and score lower (0.43 against 0.57, with both prompts). The traces locate the difference in sampling, not in the tools: the step-1 `model` event shows a different first action for the same task (t01: `retrieve` in run-a, `predict` in run-b; t04: `predict` in run-a, `retrieve` in run-b), while retrieval returned the same hits in every run (the Lab 3 article retrieved in 5 of 6 tasks in all four runs) and no tool call failed or timed out (every `tool` event has status `ok` or `repeated`, 10 to 20 ms). Same pass count at 0.7 is a coincidence of totals: the failures are different ones. I therefore serve the agent at 0.0 (`configs/agent.yaml`).
+
+**Prompt v1 against v2.** Same pass rates, different failures. With v1 the model alternated `retrieve` and `predict` until the repeat guard or the budget stopped it (mean steps 2.71 at 0.0, p95 7.3 s). v2 (a plan per kind of task, the task repeated after each result) ended those loops: 2.29 steps, p95 4.7 s, 36% fewer output tokens, and the news questions now start with `retrieve` at 0.0. It also brought a new failure: the draft task (t08) is read as rule D ("send a message") and refused through `change_label`, and the find-then-classify tasks stop after `retrieve`. I kept v2 for its cost and latency. The limit is the 0.5B model: tool choice is reliable for single-tool classification (all runs at 0.0) and for refusals (every run), not for reading an answer out of retrieved text or chaining two tools. Next step: Qwen2.5-1.5B or 3B on the same server, and vLLM's native tool calling (`--enable-auto-tool-choice --tool-call-parser hermes`) to compare with the JSON-schema approach.
+
+| Evidence | File |
+|---|---|
+| Results per run and per task (with answers, stop reasons, diagnostics) | `docs/evidence/agent/eval-run-{a,b,c,d}.json`, `eval-v1-run-{a,b,c,d}.json` |
+| Run comparison tables | `docs/evidence/agent/compare.md`, `compare-v1.md` |
+| Trace that ends on the budget | `docs/evidence/agent/budget-trace.txt`, `traces/budget/` |
+| Refusal traces | `docs/evidence/agent/refusal-traces.txt` |
+| Every evaluation trace | `traces/eval-run-*/`, `traces/eval-v1-run-*/`; MLflow experiment `news-agent` |
+
 ## Maturity scorecard
 
 | Property | Evidence a reviewer checks | Added in |
@@ -378,6 +480,7 @@ Memory while everything ran (`docker stats`): the Minikube node 4.83 GiB of its 
 | Monitoring scheduled | CronJob `drift-job` every 5 minutes; Grafana with two windows (`docs/img/grafana-two-windows.png`) | Lab 4 |
 | Drift signal reaches a human | `make drift-demo`: the injected shift crosses 0.2 and the alert arrives in Telegram (`docs/evidence/drift.txt`, `docs/img/telegram-alert.png`) | Lab 4 |
 | One command brings the system up | `make lab4-up` from a clean clone, smoke request included | Lab 4 |
+| Agent traced and evaluated | `make agent-eval`: a trace per run with every call, tokens, seconds and shadow cost (`traces/`); the 14-task evaluation `eval/agent_tasks.jsonl` run four times per prompt (pass rate 0.43 at temperature 0.7, 0.57 at 0.0, both stated and explained above), logged to MLflow `news-agent`; budget stop and refusals in `docs/evidence/agent/` | Lab 5 |
 
 ## Decisions and known limits
 
@@ -391,15 +494,17 @@ Memory while everything ran (`docker stats`): the Minikube node 4.83 GiB of its 
 ```text
 dags/            Airflow DAG (news_etl.py), pipeline tasks (news_pipeline.py), shared cleaning (news_cleaning.py)
 src/             lineage.py (data hash, commit), train.py (baselines + MLflow), reproduce.py,
-                 llm_common.py, rag_index.py (make index), rag_eval.py (make rag-eval/rag-sweep), llm_classify.py
-configs/llm.yaml all Lab 3 settings
+                 llm_common.py, rag_index.py (make index), rag_eval.py (make rag-eval/rag-sweep), llm_classify.py,
+                 agent.py (loop, trace, make agent-ask/agent-show), agent_tools.py, agent_eval.py (make agent-eval)
+configs/         llm.yaml (all Lab 3 settings), agent.yaml (Lab 5: budget, allowlist, tools, shadow prices)
 prompts/         versioned prompt files
-eval/            evaluation set
+eval/            evaluation sets: rag_questions.jsonl (Lab 3), agent_tasks.jsonl (Lab 5)
+traces/          agent traces, one JSON-lines file per run
 services/        ml/ and llm/: FastAPI apps, Dockerfiles, requirements
 monitoring/      drift job (Evidently) and its Dockerfile
 k8s/             manifests; k8s/monitoring/ Prometheus, Alertmanager, Pushgateway, Grafana
-scripts/         lab4_up.sh, build_images.sh, deploy.sh, k8s_config.sh, demos, replay.py, ask_bench.py
-docs/evidence/   outputs of the Lab 4 demos
+scripts/         lab4_up.sh, build_images.sh, deploy.sh, k8s_config.sh, demos, replay.py, ask_bench.py, agent_eval.sh
+docs/evidence/   outputs of the Lab 4 demos; agent/ for Lab 5
 data/raw/        DVC-tracked raw data (pointer file only in git)
 infra/           Dockerfiles and SQL for the compose stack
 docs/design.md   design document
