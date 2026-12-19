@@ -3,7 +3,7 @@
 # Override one value for an experiment with --set key=value (e.g. --set agent.temperature=0.0).
 
 agent:
-  prompt: prompts/agent_v1.txt
+  prompt: prompts/agent_v2.txt   # v1 gave the runs v1-run-a..d (README, Lab 5)
   # Sampling temperature the agent is served with: 0.7 is the value in Qwen2.5's own
   # generation_config.json. The evaluation also runs a control at 0.0 (see README, Lab 5).
   temperature: 0.7

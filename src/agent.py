@@ -117,6 +117,14 @@ def parse_action(text: str) -> dict | None:
     return None
 
 
+def observation(tool: str, text: str, task: str) -> str:
+    """A tool result as the model reads it: the result, the task again, and the way to stop.
+    Repeating the task keeps a 0.5B model from losing it after a long retrieval result (prompt v2)."""
+    return (f"Result of {tool}: {text}\nTask: {task}\n"
+            'If this result answers the task, reply {"action": "answer", "answer": "..."} now. '
+            "Otherwise reply with the one next action as JSON.")
+
+
 # ---------- the trace ----------
 
 
@@ -271,7 +279,7 @@ class Agent:
                 pending = (name, args) if status == "transient_error" else None
                 if status == "ok":
                     seen[json.dumps([name, args], sort_keys=True)] = text
-                    messages.append({"role": "user", "content": f"Result of {name}: {text}\nNext step: one JSON object."})
+                    messages.append({"role": "user", "content": observation(name, text, task)})
                 continue
 
             decision = self._decide(messages, step, trace, totals)
@@ -304,13 +312,14 @@ class Agent:
                     return stop("repeated_call", f"I stopped: {action} was asked for again with the same "
                                 "input, and repeating it would not change the result.")
                 messages.append({"role": "user", "content": f"You already called {action} with this input. "
-                                 f"The result was:\n{seen[key]}\nDo not call it again. Answer now."})
+                                 f"The result was:\n{seen[key]}\nTask: {task}\nDo not call it again. "
+                                 'Reply {"action": "answer", "answer": "..."} now.'})
                 continue
 
             text, status = self._act(action, args, step, trace, totals, retry=False)
             if status == "ok":
                 seen[key] = text
-                messages.append({"role": "user", "content": f"Result of {action}: {text}\nNext step: one JSON object."})
+                messages.append({"role": "user", "content": observation(action, text, task)})
             elif status == "transient_error" and self.a["retry_transient"]:
                 pending = (action, args)
             else:
