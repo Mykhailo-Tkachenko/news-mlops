@@ -1,0 +1,28 @@
+== window 1: 300 unchanged rows
+mode=baseline rows=300 shifted_rows=0 status={200: 300} seconds=1.4
+client-side latency of /predict: p50=2 ms p95=4 ms (through kubectl port-forward)
+waiting for the scheduled drift job (every 5 min)...
+news_drift_score{feature="desc_len_tokens",instance="",job="news_drift"} 0.07283623035586181
+news_drift_score{feature="has_description",instance="",job="news_drift"} 0.06584044400296592
+news_drift_score{feature="headline_len_tokens",instance="",job="news_drift"} 0.08112966310461152
+news_drift_score{feature="oov_rate",instance="",job="news_drift"} 0.03584640281800687
+news_drift_score{feature="prediction",instance="",job="news_drift"} 0.12391913771664329
+news_drift_share{instance="",job="news_drift"} 0.2
+news_quality_macro_f1{instance="",job="news_drift"} 0.5202998013521216
+news_window_rows{instance="",job="news_drift"} 300
+
+== window 2: 300 rows, short description removed in 40% of them
+mode=shift rows=300 shifted_rows=120 status={200: 300} seconds=1.4
+client-side latency of /predict: p50=2 ms p95=3 ms (through kubectl port-forward)
+waiting for the scheduled drift job (every 5 min)...
+news_drift_score{feature="desc_len_tokens",instance="",job="news_drift"} 0.7146258531156131
+news_drift_score{feature="has_description",instance="",job="news_drift"} 2.1860935827651438
+news_drift_score{feature="headline_len_tokens",instance="",job="news_drift"} 0.09783282903791388
+news_drift_score{feature="oov_rate",instance="",job="news_drift"} 0.11583670187574131
+news_drift_score{feature="prediction",instance="",job="news_drift"} 0.11114255819708907
+news_drift_share{instance="",job="news_drift"} 0.8
+news_quality_macro_f1{instance="",job="news_drift"} 0.4473157422778597
+news_window_rows{instance="",job="news_drift"} 300
+
+== alerts in Alertmanager (after Prometheus evaluates, ~30 s)
+NewsDescriptionLengthDrift active Input drift: description length (score 0.71 > 0.2)

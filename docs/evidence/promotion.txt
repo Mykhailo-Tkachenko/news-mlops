@@ -1,0 +1,31 @@
+$ curl /info   (before)
+{"model_name":"news-category-classifier","alias":"champion","model_version":"1","run_id":"122d926fdecb4667acc731c70b7b296b","image_commit":"4f295b35da8957451691f3826f873a02f8b59b0b","tracking_uri":"http://mlflow.news-mlops.svc.cluster.local:5000"}
+image: news-ml-service:4f295b35da89
+
+$ train a second version (C=1.0) and promote it: champion -> new, previous -> old
+/Users/igortkachenko/news-mlops/src/train.py:51: Pandas4Warning: The 'convert_dates' keyword in read_json is deprecated and will be removed in a future version. Pass dtype=False to disable type conversion, or parse date columns with pd.to_datetime after reading.
+  raw = pd.read_json(RAW_FILE, lines=True, convert_dates=False)
+/Users/igortkachenko/news-mlops/.venv/lib/python3.12/site-packages/sklearn/linear_model/_logistic.py:1556: FutureWarning: 'C' was deprecated in version 1.10 and will be removed in 1.14. Use alpha instead. Note that setting the new parameter alpha=1/C gives the same results as the old C. You can avoid this warning by setting alpha and leaving C to its default.
+  warnings.warn(depr_msg, FutureWarning)
+2026/12/19 01:21:43 INFO mlflow.utils.uv_utils: Detected uv project: found uv.lock and pyproject.toml in /Users/igortkachenko/news-mlops
+2026/12/19 01:24:08 WARNING mlflow.utils.environment: Failed to resolve installed pip version. ``pip`` will be added to conda.yaml environment spec without a version specifier.
+Registered model 'news-category-classifier' already exists. Creating a new version of this model...
+2026/12/19 01:24:08 INFO mlflow.store.model_registry.abstract_store: Waiting up to 300 seconds for model version to finish creation. Model name: news-category-classifier, version 2
+Created version '2' of model 'news-category-classifier'.
+
+| run | val macro-F1 | val accuracy | test macro-F1 | test accuracy |
+|---|---|---|---|---|
+| rule | 0.0029 | 0.0419 | 0.0033 | 0.0481 |
+| model | 0.4108 | 0.5931 | 0.3651 | 0.5560 |
+Downloading artifacts:   0%|          | 0/5 [00:00<?, ?it/s]Downloading artifacts:  20%|██        | 1/5 [00:00<00:00, 13025.79it/s]Downloading artifacts:  40%|████      | 2/5 [00:00<00:00, 861.34it/s]  Downloading artifacts:  60%|██████    | 3/5 [00:00<00:00, 617.81it/s]Downloading artifacts:  80%|████████  | 4/5 [00:00<00:00, 525.57it/s]Downloading artifacts: 100%|██████████| 5/5 [00:00<00:00, 10.39it/s] Downloading artifacts: 100%|██████████| 5/5 [00:00<00:00, 10.39it/s]Downloading artifacts: 100%|██████████| 5/5 [00:00<00:00, 10.38it/s]
+news-category-classifier v2: 2000 reference rows logged to run 39691c7d71724ce9b13c839474746918
+
+$ kubectl rollout restart deploy/ml-service
+deployment.apps/ml-service restarted
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+deployment "ml-service" successfully rolled out
+
+$ curl /info   (after, no image rebuild)
+{"model_name":"news-category-classifier","alias":"champion","model_version":"2","run_id":"39691c7d71724ce9b13c839474746918","image_commit":"4f295b35da8957451691f3826f873a02f8b59b0b","tracking_uri":"http://mlflow.news-mlops.svc.cluster.local:5000"}
+image: news-ml-service:4f295b35da89

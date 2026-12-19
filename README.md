@@ -318,7 +318,29 @@ Images (`scripts/build_images.sh`): `news-ml-service`, `news-llm-service`, `news
 - **Detection:** `make drift-demo` replays 300 unchanged rows, waits for the scheduled job, replays the shifted batch, waits for the next scheduled run, and prints the scores and the alerts. Output: `docs/evidence/drift.txt`.
 - **Threshold:** alert when the description-length drift score (normed Wasserstein distance) exceeds **0.2**. Ten replayed windows without a shift scored 0.05 to 0.10; removing the summary from 10/20/30/40% of the rows scored 0.26/0.41/0.58/0.75, and the 40% shift dropped macro-F1 on the window from 0.53 to 0.46. The full reasoning, including why I do not alert on Evidently's share of drifted columns (0.2 to 0.6 with no shift), is in design 6.6.
 
-<<PASTE the drift scores of the two windows from docs/evidence/drift.txt>>
+```text
+$ make drift-demo        (both windows scored by the scheduled CronJob)
+== window 1: 300 unchanged rows
+news_drift_score{feature="desc_len_tokens"}      0.073
+news_drift_score{feature="has_description"}      0.066
+news_drift_score{feature="headline_len_tokens"}  0.081
+news_drift_score{feature="oov_rate"}             0.036
+news_drift_score{feature="prediction"}           0.124
+news_drift_share 0.2   news_quality_macro_f1 0.520   news_window_rows 300
+
+== window 2: 300 rows, short description removed in 40% of them (120 rows)
+news_drift_score{feature="desc_len_tokens"}      0.715   > 0.2
+news_drift_score{feature="has_description"}      2.186
+news_drift_score{feature="headline_len_tokens"}  0.098
+news_drift_score{feature="oov_rate"}             0.116
+news_drift_score{feature="prediction"}           0.111
+news_drift_share 0.8   news_quality_macro_f1 0.447   news_window_rows 300
+
+== alerts in Alertmanager
+NewsDescriptionLengthDrift active Input drift: description length (score 0.71 > 0.2)
+```
+
+The shift crossed the threshold, the alert fired, and quality on the labelled window fell from 0.520 to 0.447 macro-F1. The predicted-category distribution barely moved (0.124 to 0.111): the model leans on the headline, so prediction drift alone would have missed this shift, while input drift caught it. Full output: `docs/evidence/drift.txt`.
 
 | Evidence | File |
 |---|---|

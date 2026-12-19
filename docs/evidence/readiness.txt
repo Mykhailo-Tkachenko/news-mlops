@@ -1,0 +1,32 @@
+$ kubectl set env deploy/ml-service MODEL_ALIAS=does-not-exist
+deployment.apps/ml-service env updated
+
+$ kubectl get pods -l app=ml-service
+NAME                          READY   STATUS    RESTARTS   AGE
+ml-service-5455564549-6cxps   0/1     Running   0          46s
+ml-service-5f47b565cd-wz95p   1/1     Running   0          5m4s
+
+$ kubectl describe pod/ml-service-5455564549-6cxps  (events)
+  Type     Reason     Age                From               Message
+  ----     ------     ----               ----               -------
+  Normal   Scheduled  46s                default-scheduler  Successfully assigned news-mlops/ml-service-5455564549-6cxps to minikube
+  Normal   Pulled     45s                kubelet            Container image "news-ml-service:4f295b35da89" already present on machine
+  Normal   Created    45s                kubelet            Created container ml-service
+  Normal   Started    45s                kubelet            Started container ml-service
+  Warning  Unhealthy  45s                kubelet            Readiness probe failed: Get "http://10.244.0.12:8000/health/ready": dial tcp 10.244.0.12:8000: connect: connection refused
+  Warning  Unhealthy  0s (x10 over 44s)  kubelet            Readiness probe failed: HTTP probe failed with statuscode: 503
+
+$ kubectl logs pod/ml-service-5455564549-6cxps | tail -2
+INFO:     10.244.0.1:57898 - "GET /health/live HTTP/1.1" 200 OK
+INFO:     10.244.0.1:57904 - "GET /health/ready HTTP/1.1" 503 Service Unavailable
+
+$ kubectl get endpoints ml-service   (only the ready pod receives traffic)
+NAME         ENDPOINTS         AGE
+ml-service   10.244.0.5:8000   5m4s
+
+$ kubectl rollout undo deploy/ml-service
+deployment.apps/ml-service rolled back
+deployment "ml-service" successfully rolled out
+NAME                          READY   STATUS        RESTARTS   AGE
+ml-service-5455564549-6cxps   0/1     Terminating   0          46s
+ml-service-5f47b565cd-wz95p   1/1     Running       0          5m4s
