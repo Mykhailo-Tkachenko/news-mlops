@@ -8,8 +8,10 @@ forward pushgateway 9091 9091
 forward alertmanager 9093 9093
 wait_for_job() {   # until the scheduled drift job pushes after $1 (epoch seconds)
   echo "waiting for the scheduled drift job (every 5 min)..."
+  local tries=0
   while true; do
-    last=$(curl -s localhost:9091/metrics | awk '/^news_drift_job_last_run_timestamp/{print int($2)}')
+    tries=$((tries + 1)); [ $tries -gt 45 ] && { echo "no drift job push in 15 minutes: check kubectl -n news-mlops get jobs"; exit 1; }
+    last=$(curl -s localhost:9091/metrics | uv run python -c "import sys; v=[float(l.split()[-1]) for l in sys.stdin if l.startswith('news_drift_job_last_run_timestamp')]; print(int(v[0]) if v else 0)")
     [ -n "$last" ] && [ "$last" -gt "$1" ] && break
     sleep 20
   done
