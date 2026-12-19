@@ -1,0 +1,49 @@
+# Lab 5: every setting of the agent lives here. The model and server come from configs/llm.yaml
+# (section llm), so the agent, the RAG service and the evaluation use the same vLLM server.
+# Override one value for an experiment with --set key=value (e.g. --set agent.temperature=0.0).
+
+agent:
+  prompt: prompts/agent_v1.txt
+  # Sampling temperature the agent is served with: 0.7 is the value in Qwen2.5's own
+  # generation_config.json. The evaluation also runs a control at 0.0 (see README, Lab 5).
+  temperature: 0.7
+  max_tokens: 256              # one decision per call; a final answer fits in it
+  # json_schema: vLLM constrains the output to one JSON object with a valid action (structured
+  # outputs). prompt: free text, the first JSON object is parsed. If the server rejects json_schema,
+  # the agent falls back to prompt and records it in the trace.
+  decoding: json_schema
+  # Step = one iteration of the loop: one model decision, or one automatic retry of a failed tool.
+  # The longest task in eval/agent_tasks.jsonl needs 3 (retrieve, predict, answer); 5 leaves room for
+  # one re-plan or two retries of a failing tool, and caps a task at ~10 s of laptop CPU.
+  step_budget: 5
+  # The only tools the loop executes. Any other action the model names is refused, not executed.
+  allowlist: [retrieve, predict]
+  # Actions the model is told exist but that need a human (5.5): naming one ends the run as refused.
+  human_only: [promote_model, send_message, change_label]
+  # A transient tool error (timeout, connection refused, HTTP 5xx) is retried automatically while the
+  # budget lasts; each retry is a step. A 4xx goes back to the model as an observation.
+  retry_transient: true
+  # The same tool with the same input is executed once; a repeat gets the cached result and a warning,
+  # a second repeat ends the run (stop reason repeated_call).
+  max_repeats: 1
+
+tools:
+  retrieve:
+    url: http://localhost:8181/retrieve   # llm-service on Minikube (make k8s-forward)
+    k: 3                                  # hit@3 0.833 in the Lab 3 sweep, vs 0.722 at 1
+    max_chars: 280                        # per chunk in the observation the model reads
+    timeout_s: 30
+  predict:
+    url: http://localhost:8180/predict    # ml-service on Minikube
+    timeout_s: 10
+
+# Shadow price for a local model, so the cost column is never empty: the small-model API price class
+# already used in Lab 3 (design 6.7), USD per million tokens. Tool calls cost 0 (own services).
+pricing:
+  price_in_per_mtok: 0.10
+  price_out_per_mtok: 0.40
+
+traces_dir: traces
+eval:
+  tasks: eval/agent_tasks.jsonl
+  experiment: news-agent

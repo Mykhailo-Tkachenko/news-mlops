@@ -4,7 +4,8 @@ export
 
 .PHONY: setup lint up down pull-data verify-data train register reproduce counts \
 	llm-up llm-down llm-smoke index rag-eval rag-sweep llm-classify \
-	lab4-up k8s-images k8s-deploy k8s-forward readiness-demo promote-demo drift-demo k8s-pods k8s-down
+	lab4-up k8s-images k8s-deploy k8s-forward readiness-demo promote-demo drift-demo k8s-pods k8s-down \
+	agent-eval agent-ask agent-show
 
 setup:
 	uv sync
@@ -108,3 +109,17 @@ k8s-pods:
 
 k8s-down:
 	minikube stop
+
+# ---------- Lab 5: the agent (settings in configs/agent.yaml) ----------
+# Four evaluation runs, the budget trace and the refusal traces; needs the Lab 4 system and vLLM up.
+agent-eval:
+	scripts/agent_eval.sh
+
+# One task, trace in traces/adhoc/. Needs `make k8s-forward` in another terminal.
+#   make agent-ask Q="Which section would the classifier give 'Fed Raises Rates'?"
+agent-ask:
+	uv run python src/agent.py ask "$(Q)"
+
+# Print a trace as a table: make agent-show TRACE=traces/eval-run-a/t09.jsonl
+agent-show:
+	uv run python src/agent.py show $(TRACE)

@@ -1,5 +1,8 @@
 """LLM service: a thin container that answers questions over the news corpus (the Lab 3 RAG path).
 
+Endpoints: /ask (retrieve + answer), /retrieve (top-k chunks only; the agent's tool in Lab 5),
+/metrics, /health/live, /health/ready.
+
 It embeds the question, retrieves top-k chunks from pgvector and calls the LLM server over HTTP (vLLM
 outside the cluster, or an API). Model, prompt files, top-k and every other setting come from
 configs/llm.yaml, mounted from a ConfigMap built from the same file; the only cluster-specific values
@@ -26,7 +29,7 @@ from lineage import dvc_md5
 from llm_common import LLM, index_id, load_config, prompt_text
 
 REQUESTS = Counter("llm_requests_total", "Requests served", ["endpoint", "status"])
-LATENCY = Histogram("llm_request_latency_seconds", "End-to-end /ask latency", ["endpoint"],
+LATENCY = Histogram("llm_request_latency_seconds", "End-to-end latency per endpoint", ["endpoint"],
                     buckets=(0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32))
 TOKENS = Counter("llm_tokens_total", "Tokens reported by the LLM server", ["direction"])
 READY = Gauge("llm_service_ready", "1 when the service can answer")
@@ -87,6 +90,11 @@ class Question(BaseModel):
     question: str
 
 
+class Query(BaseModel):
+    query: str
+    k: int = 3
+
+
 @app.get("/health/live")
 def live() -> dict:
     return {"status": "alive"}
@@ -102,6 +110,32 @@ def ready(response: Response) -> dict:
     cfg = state["cfg"]
     return {"ready": True, "model": cfg["llm"]["model"], "llm_url": cfg["llm"]["base_url"],
             "index_id": state["index_id"], "top_k": cfg["retrieval"]["top_k"]}
+
+
+@app.post("/retrieve")
+def retrieve(q: Query) -> dict:
+    """The Lab 3 retriever alone, for the agent (Lab 5): top-k chunks for a query, no LLM call."""
+    start = time.perf_counter()
+    if state["embedder"] is None:
+        REQUESTS.labels("retrieve", "503").inc()
+        raise HTTPException(503, "not ready")
+    if not q.query.strip() or not 1 <= q.k <= 10:
+        REQUESTS.labels("retrieve", "422").inc()
+        raise HTTPException(422, "query must be non-empty and 1 <= k <= 10")
+    try:
+        vec = state["embedder"].queries([q.query])[0]
+        conn = rag_index.connect()
+        hits = rag_index.search(conn, state["index_id"], vec, q.k)
+        conn.close()
+    except Exception as exc:
+        REQUESTS.labels("retrieve", "500").inc()
+        raise HTTPException(500, f"retrieve failed: {exc}") from exc
+    REQUESTS.labels("retrieve", "200").inc()
+    seconds = time.perf_counter() - start
+    LATENCY.labels("retrieve").observe(seconds)
+    return {"hits": [{"article_id": h["article_id"], "chunk_id": h["chunk_id"], "text": h["text"],
+                      "distance": round(h["distance"], 4)} for h in hits],
+            "k": q.k, "index_id": state["index_id"], "seconds": round(seconds, 3)}
 
 
 @app.post("/ask")
